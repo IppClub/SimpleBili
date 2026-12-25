@@ -38,15 +38,7 @@ class _FeedPageState extends ConsumerState<FeedPage> {
 
   Future<void> _handleLike(DynamicVideoItem item) async {
     try {
-      final liked = await ref.read(feedProvider.notifier).toggleLike(item);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(liked ? '点赞成功' : '已取消点赞'),
-          duration: const Duration(milliseconds: 1200),
-        ),
-      );
+      await ref.read(feedProvider.notifier).toggleLike(item);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(

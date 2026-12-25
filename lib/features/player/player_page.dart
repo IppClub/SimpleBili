@@ -964,8 +964,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                         state: playerState,
                         onToggleLike: () async {
                           try {
-                            final liked = await notifier.toggleLike();
-                            _toast(liked ? '点赞成功' : '已取消点赞');
+                            await notifier.toggleLike();
                           } catch (e) {
                             _toast('点赞失败: $e');
                           }
@@ -973,7 +972,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                         onGiveCoin: () async {
                           try {
                             await notifier.giveCoin();
-                            _toast('投币成功');
                           } catch (e) {
                             _toast('投币失败: $e');
                           }

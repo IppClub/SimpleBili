@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/models.dart';
 import 'video_service.dart';
 
 class VideoPlayerState {
@@ -11,14 +12,24 @@ class VideoPlayerState {
   final List<Map<String, dynamic>> availableQualities;
   final bool isFavoriting;
   final int? currentCid;
+  final bool isLiked;
+  final bool isCoined;
+  final bool isFavoured;
+  final bool autoPlayNext;
+  final List<SubtitleTrack> subtitleTracks;
+  final SubtitleTrack? activeSubtitleTrack;
+  final List<SubtitleCue> subtitleCues;
+  final List<VideoComment> comments;
+  final bool commentsLoaded;
+  final bool isLoadingComments;
 
-  VideoPlayerState({
+  const VideoPlayerState({
     this.isLoading = false,
     this.error,
     this.videoInfo,
     this.playUrlInfo,
     this.speed = 1.0,
-    this.currentQuality = 80, // Default to 1080P
+    this.currentQuality = 80,
     this.availableQualities = const [
       {'qn': 116, 'desc': '1080P 60FPS'},
       {'qn': 80, 'desc': '1080P'},
@@ -28,24 +39,30 @@ class VideoPlayerState {
     ],
     this.isFavoriting = false,
     this.currentCid,
+    this.isLiked = false,
+    this.isCoined = false,
+    this.isFavoured = false,
+    this.autoPlayNext = true,
+    this.subtitleTracks = const [],
+    this.activeSubtitleTrack,
+    this.subtitleCues = const [],
+    this.comments = const [],
+    this.commentsLoaded = false,
+    this.isLoadingComments = false,
   });
 
-  /// Get the pages list from videoInfo (multi-part videos)
   List<Map<String, dynamic>> get pages {
     final p = videoInfo?['pages'] as List<dynamic>?;
-    return p?.cast<Map<String, dynamic>>() ?? [];
+    return p?.whereType<Map<String, dynamic>>().toList() ?? const [];
   }
 
-  /// Get ugc_season sections from videoInfo (collection videos)
   Map<String, dynamic>? get ugcSeason {
     return videoInfo?['ugc_season'] as Map<String, dynamic>?;
   }
 
-  /// Whether video has multiple pages
   bool get hasMultiPages => pages.length > 1;
-
-  /// Whether video belongs to a ugc_season collection
   bool get hasUgcSeason => ugcSeason != null;
+  int? get aid => (videoInfo?['aid'] as num?)?.toInt();
 
   VideoPlayerState copyWith({
     bool? isLoading,
@@ -57,6 +74,17 @@ class VideoPlayerState {
     List<Map<String, dynamic>>? availableQualities,
     bool? isFavoriting,
     int? currentCid,
+    bool? isLiked,
+    bool? isCoined,
+    bool? isFavoured,
+    bool? autoPlayNext,
+    List<SubtitleTrack>? subtitleTracks,
+    SubtitleTrack? activeSubtitleTrack,
+    bool clearActiveSubtitle = false,
+    List<SubtitleCue>? subtitleCues,
+    List<VideoComment>? comments,
+    bool? commentsLoaded,
+    bool? isLoadingComments,
     bool clearError = false,
   }) {
     return VideoPlayerState(
@@ -69,6 +97,18 @@ class VideoPlayerState {
       availableQualities: availableQualities ?? this.availableQualities,
       isFavoriting: isFavoriting ?? this.isFavoriting,
       currentCid: currentCid ?? this.currentCid,
+      isLiked: isLiked ?? this.isLiked,
+      isCoined: isCoined ?? this.isCoined,
+      isFavoured: isFavoured ?? this.isFavoured,
+      autoPlayNext: autoPlayNext ?? this.autoPlayNext,
+      subtitleTracks: subtitleTracks ?? this.subtitleTracks,
+      activeSubtitleTrack: clearActiveSubtitle
+          ? null
+          : (activeSubtitleTrack ?? this.activeSubtitleTrack),
+      subtitleCues: subtitleCues ?? this.subtitleCues,
+      comments: comments ?? this.comments,
+      commentsLoaded: commentsLoaded ?? this.commentsLoaded,
+      isLoadingComments: isLoadingComments ?? this.isLoadingComments,
     );
   }
 }
@@ -76,75 +116,32 @@ class VideoPlayerState {
 class PlayerNotifier extends StateNotifier<VideoPlayerState> {
   final VideoService _service;
   final String _bvid;
+  bool _isTogglingLike = false;
+  bool _isGivingCoin = false;
 
-  PlayerNotifier(this._service, this._bvid) : super(VideoPlayerState());
+  PlayerNotifier(this._service, this._bvid) : super(const VideoPlayerState());
 
-  Future<void> loadVideo({int? cid}) async {
-    state = state.copyWith(isLoading: true, clearError: true);
-    try {
-      final info = state.videoInfo ?? await _service.getVideoInfo(_bvid);
-      final targetCid = cid ?? info['cid'];
-      final playInfo = await _service.getPlayUrl(
-        _bvid,
-        targetCid,
-        qn: state.currentQuality,
-      );
-
-      // Extract available qualities from DASH response
-      List<Map<String, dynamic>>? qualities;
-      if (playInfo['dash'] != null) {
-        final videos = playInfo['dash']['video'] as List<dynamic>? ?? [];
-        final seen = <int>{};
-        qualities = [];
-        for (final v in videos) {
-          final id = v['id'] as int;
-          if (seen.add(id)) {
-            qualities.add({'qn': id, 'desc': _qualityName(id)});
-          }
-        }
-        qualities.sort((a, b) => (b['qn'] as int).compareTo(a['qn'] as int));
-      }
-
-      // Auto-select highest available quality on first load
-      int selectedQuality = state.currentQuality;
-      if (qualities != null &&
-          qualities.isNotEmpty &&
-          cid == null &&
-          state.playUrlInfo == null) {
-        final bestQn = qualities.first['qn'] as int;
-        if (bestQn != state.currentQuality) {
-          selectedQuality = bestQn;
-          // Re-fetch with the best quality
-          final bestPlayInfo = await _service.getPlayUrl(
-            _bvid,
-            targetCid,
-            qn: bestQn,
-          );
-          state = state.copyWith(
-            isLoading: false,
-            videoInfo: info,
-            playUrlInfo: bestPlayInfo,
-            availableQualities: qualities,
-            currentCid: targetCid,
-            currentQuality: bestQn,
-          );
-          return;
+  static List<Map<String, dynamic>>? _extractQualities(
+    Map<String, dynamic> playInfo,
+  ) {
+    final dash = playInfo['dash'];
+    if (dash is! Map) return null;
+    final videos = dash['video'] as List<dynamic>? ?? const [];
+    final seen = <int>{};
+    final qualities = <Map<String, dynamic>>[];
+    for (final v in videos) {
+      if (v is Map && v['id'] is num) {
+        final id = (v['id'] as num).toInt();
+        if (seen.add(id)) {
+          qualities.add({'qn': id, 'desc': qualityName(id)});
         }
       }
-
-      state = state.copyWith(
-        isLoading: false,
-        videoInfo: info,
-        playUrlInfo: playInfo,
-        availableQualities: qualities,
-        currentCid: targetCid,
-      );
-    } catch (e) {
-      state = state.copyWith(isLoading: false, error: e.toString());
     }
+    qualities.sort((a, b) => (b['qn'] as int).compareTo(a['qn'] as int));
+    return qualities;
   }
 
-  static String _qualityName(int qn) {
+  static String qualityName(int qn) {
     const map = {
       127: '8K 超高清',
       126: '杜比视界',
@@ -161,84 +158,286 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
     return map[qn] ?? '${qn}P';
   }
 
-  Future<void> addToFavorite({
-    required int aid,
-    required List<int> folderIds,
-  }) async {
-    if (state.isFavoriting) return;
-    state = state.copyWith(isFavoriting: true);
+  Future<void> loadVideo({int? cid}) async {
+    if (!mounted) return;
+    state = state.copyWith(isLoading: true, clearError: true);
     try {
-      await _service.addToFavorite(aid: aid, folderIds: folderIds);
-      final info = await _service.getVideoInfo(_bvid);
-      state = state.copyWith(videoInfo: info, isFavoriting: false);
+      final info = state.videoInfo ?? await _service.getVideoInfo(_bvid);
+      if (!mounted) return;
+      final targetCid = cid ?? (info['cid'] as num?)?.toInt();
+      if (targetCid == null) {
+        throw Exception('无法获取视频 cid');
+      }
+      final aid = (info['aid'] as num?)?.toInt();
+
+      final results = await Future.wait([
+        _service.getPlayUrl(_bvid, targetCid, qn: 127),
+        _service.hasLiked(_bvid),
+        _service.hasCoined(_bvid),
+        aid != null ? _service.hasFavoured(aid) : Future.value(false),
+        _service.getSubtitleTracks(_bvid, targetCid),
+      ]);
+      if (!mounted) return;
+
+      final playInfo = results[0] as Map<String, dynamic>;
+      final isLiked = results[1] as bool;
+      final isCoined = results[2] as bool;
+      final isFavoured = results[3] as bool;
+      final subtitleTracks = results[4] as List<SubtitleTrack>;
+
+      final qualities = _extractQualities(playInfo);
+      final bestQn = (qualities != null && qualities.isNotEmpty)
+          ? qualities.first['qn'] as int
+          : ((playInfo['quality'] as num?)?.toInt() ?? state.currentQuality);
+
+      state = state.copyWith(
+        isLoading: false,
+        videoInfo: info,
+        playUrlInfo: playInfo,
+        availableQualities: qualities,
+        currentCid: targetCid,
+        currentQuality: bestQn,
+        isLiked: isLiked,
+        isCoined: isCoined,
+        isFavoured: isFavoured,
+        subtitleTracks: subtitleTracks,
+        clearActiveSubtitle: true,
+        subtitleCues: const [],
+      );
     } catch (e) {
-      state = state.copyWith(isFavoriting: false, error: 'Favorite failed: $e');
+      if (!mounted) return;
+      state = state.copyWith(isLoading: false, error: e.toString());
     }
   }
 
   Future<void> switchPage(int cid) async {
-    if (state.currentCid == cid) return;
-    state = state.copyWith(isLoading: true, clearError: true);
+    if (state.currentCid == cid || !mounted) return;
+    state = state.copyWith(
+      isLoading: true,
+      clearError: true,
+      clearActiveSubtitle: true,
+      subtitleCues: const [],
+    );
     try {
-      final playInfo = await _service.getPlayUrl(
-        _bvid,
-        cid,
-        qn: state.currentQuality,
-      );
+      final results = await Future.wait([
+        _service.getPlayUrl(_bvid, cid, qn: 127),
+        _service.getSubtitleTracks(_bvid, cid),
+      ]);
+      if (!mounted) return;
 
-      List<Map<String, dynamic>>? qualities;
-      if (playInfo['dash'] != null) {
-        final videos = playInfo['dash']['video'] as List<dynamic>? ?? [];
-        final seen = <int>{};
-        qualities = [];
-        for (final v in videos) {
-          final id = v['id'] as int;
-          if (seen.add(id)) {
-            qualities.add({'qn': id, 'desc': _qualityName(id)});
-          }
-        }
-        qualities.sort((a, b) => (b['qn'] as int).compareTo(a['qn'] as int));
+      final playInfo = results[0] as Map<String, dynamic>;
+      final subtitleTracks = results[1] as List<SubtitleTrack>;
+      final qualities = _extractQualities(playInfo);
+
+      int nextQn = state.currentQuality;
+      if (qualities != null &&
+          qualities.isNotEmpty &&
+          !qualities.any((q) => q['qn'] == nextQn)) {
+        nextQn = qualities.first['qn'] as int;
       }
 
       state = state.copyWith(
         isLoading: false,
         playUrlInfo: playInfo,
         currentCid: cid,
+        currentQuality: nextQn,
         availableQualities: qualities,
+        subtitleTracks: subtitleTracks,
       );
     } catch (e) {
+      if (!mounted) return;
       state = state.copyWith(isLoading: false, error: e.toString());
     }
   }
 
+  Future<bool> switchToNextPage() async {
+    if (!state.hasMultiPages || state.currentCid == null) return false;
+    final pages = state.pages;
+    final idx = pages.indexWhere((p) => p['cid'] == state.currentCid);
+    if (idx < 0 || idx + 1 >= pages.length) return false;
+    final nextCid = (pages[idx + 1]['cid'] as num?)?.toInt();
+    if (nextCid == null) return false;
+    await switchPage(nextCid);
+    return true;
+  }
+
+  void setAutoPlayNext(bool enabled) {
+    state = state.copyWith(autoPlayNext: enabled);
+  }
+
   Future<void> changeQuality(int qn) async {
-    if (state.currentQuality == qn) return;
+    if (state.currentQuality == qn || !mounted) return;
+    final dashVideos =
+        state.playUrlInfo?['dash']?['video'] as List<dynamic>? ?? const [];
+    final alreadyHasStream = dashVideos.any(
+      (v) => v is Map && (v['id'] as num?)?.toInt() == qn,
+    );
+    if (alreadyHasStream) {
+      state = state.copyWith(currentQuality: qn);
+      return;
+    }
+
+    final cid = state.currentCid ?? (state.videoInfo?['cid'] as num?)?.toInt();
+    if (cid == null) return;
+
     state = state.copyWith(currentQuality: qn, isLoading: true);
     try {
-      final cid = state.currentCid ?? state.videoInfo!['cid'];
       final playInfo = await _service.getPlayUrl(_bvid, cid, qn: qn);
-      state = state.copyWith(
-        isLoading: false,
-        playUrlInfo: playInfo,
-        // Signal URL changed so player re-opens
-      );
+      if (!mounted) return;
+      state = state.copyWith(isLoading: false, playUrlInfo: playInfo);
     } catch (e) {
-      state = state.copyWith(
-        isLoading: false,
-        error: 'Change quality failed: $e',
-      );
+      if (!mounted) return;
+      state = state.copyWith(isLoading: false, error: '切换清晰度失败: $e');
     }
   }
 
   void setSpeed(double speed) {
+    if (state.speed == speed) return;
     state = state.copyWith(speed: speed);
+  }
+
+  /// 乐观更新点赞 / 取消点赞，点击瞬间变色反馈，失败回滚
+  Future<bool> toggleLike() async {
+    final aid = state.aid;
+    if (aid == null || _isTogglingLike) return state.isLiked;
+    _isTogglingLike = true;
+
+    final prevLiked = state.isLiked;
+    final prevInfo = state.videoInfo;
+    final target = !prevLiked;
+
+    state = state.copyWith(
+      isLiked: target,
+      videoInfo: _adjustStat(prevInfo, 'like', target ? 1 : -1),
+    );
+
+    try {
+      await _service.likeVideo(aid: aid, like: target);
+      return target;
+    } catch (e) {
+      if (mounted) {
+        state = state.copyWith(isLiked: prevLiked, videoInfo: prevInfo);
+      }
+      rethrow;
+    } finally {
+      _isTogglingLike = false;
+    }
+  }
+
+  Future<void> giveCoin() async {
+    final aid = state.aid;
+    if (aid == null || state.isCoined || _isGivingCoin) return;
+    _isGivingCoin = true;
+
+    final prevInfo = state.videoInfo;
+    state = state.copyWith(
+      isCoined: true,
+      videoInfo: _adjustStat(prevInfo, 'coin', 1),
+    );
+    try {
+      await _service.coinVideo(aid: aid, multiply: 1);
+    } catch (e) {
+      if (mounted) {
+        state = state.copyWith(isCoined: false, videoInfo: prevInfo);
+      }
+      rethrow;
+    } finally {
+      _isGivingCoin = false;
+    }
+  }
+
+  Future<void> addToFavorite({
+    required int aid,
+    required List<int> folderIds,
+  }) async {
+    if (state.isFavoriting || !mounted) return;
+    state = state.copyWith(isFavoriting: true);
+    try {
+      await _service.addToFavorite(aid: aid, folderIds: folderIds);
+      final info = await _service.getVideoInfo(_bvid);
+      if (!mounted) return;
+      state = state.copyWith(
+        videoInfo: info,
+        isFavoured: true,
+        isFavoriting: false,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      state = state.copyWith(isFavoriting: false);
+      rethrow;
+    }
+  }
+
+  Future<void> addToView() async {
+    await _service.addToView(_bvid);
+  }
+
+  Future<void> selectSubtitle(SubtitleTrack? track) async {
+    if (track == null) {
+      state = state.copyWith(
+        clearActiveSubtitle: true,
+        subtitleCues: const [],
+      );
+      return;
+    }
+    state = state.copyWith(activeSubtitleTrack: track, subtitleCues: const []);
+    final cues = await _service.fetchSubtitleCues(track.subtitleUrl);
+    if (!mounted) return;
+    if (state.activeSubtitleTrack?.lan == track.lan) {
+      state = state.copyWith(subtitleCues: cues);
+    }
+  }
+
+  Future<void> loadComments() async {
+    final aid = state.aid;
+    if (aid == null || state.isLoadingComments || state.commentsLoaded) return;
+    state = state.copyWith(isLoadingComments: true);
+    try {
+      final comments = await _service.getTopComments(aid);
+      if (!mounted) return;
+      state = state.copyWith(
+        comments: comments,
+        commentsLoaded: true,
+        isLoadingComments: false,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      state = state.copyWith(isLoadingComments: false, commentsLoaded: true);
+    }
+  }
+
+  Future<void> reportHistory(int progressSeconds) async {
+    final aid = state.aid;
+    final cid = state.currentCid;
+    if (aid == null || cid == null) return;
+    await _service.reportHistory(
+      aid: aid,
+      cid: cid,
+      progressSeconds: progressSeconds,
+    );
+  }
+
+  static Map<String, dynamic>? _adjustStat(
+    Map<String, dynamic>? info,
+    String field,
+    int delta,
+  ) {
+    if (info == null) return null;
+    final stat = Map<String, dynamic>.from(
+      info['stat'] as Map<String, dynamic>? ?? const {},
+    );
+    final current = (stat[field] as num?)?.toInt() ?? 0;
+    final next = current + delta;
+    stat[field] = next < 0 ? 0 : next;
+    return <String, dynamic>{...info, 'stat': stat};
   }
 }
 
 final playerProvider =
-    StateNotifierProvider.family<PlayerNotifier, VideoPlayerState, String>((
-      ref,
-      bvid,
-    ) {
+    StateNotifierProvider.autoDispose.family<
+      PlayerNotifier,
+      VideoPlayerState,
+      String
+    >((ref, bvid) {
       return PlayerNotifier(ref.read(videoServiceProvider), bvid)..loadVideo();
     });

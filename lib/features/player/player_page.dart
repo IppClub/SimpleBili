@@ -11,6 +11,7 @@ import '../../core/desktop_window.dart';
 import '../../core/formatters.dart';
 import '../../core/watch_progress_store.dart';
 import 'player_provider.dart';
+import 'stream_selector.dart';
 import 'video_service.dart';
 import 'widgets/episode_section.dart';
 import 'widgets/player_controls.dart';
@@ -38,7 +39,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   String? _currentUrl;
   int? _currentQuality;
+  VideoCodecPreference? _currentCodecPref;
   int? _currentCid;
+  String? _currentAudioLabel;
   int _openGeneration = 0;
 
   double _lastSpeed = 1.0;
@@ -76,9 +79,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         nativePlayer.setProperty('demuxer-readahead-secs', '3');
         nativePlayer.setProperty('hr-seek', 'yes');
       } else {
+        // 桌面端：大缓冲 + 安全硬解 + 高画质缩放滤镜 + HDR 色调映射防偏色
         nativePlayer.setProperty('demuxer-max-bytes', '64MiB');
         nativePlayer.setProperty('demuxer-max-back-bytes', '32MiB');
         nativePlayer.setProperty('cache-secs', '30');
+        nativePlayer.setProperty('hwdec', 'auto-safe');
+        nativePlayer.setProperty('scale', 'spline36');
+        nativePlayer.setProperty('cscale', 'spline36');
+        nativePlayer.setProperty('dscale', 'mitchell');
+        nativePlayer.setProperty('correct-downscaling', 'yes');
+        nativePlayer.setProperty('tone-mapping', 'bt.2446a');
       }
     }
 
@@ -180,17 +190,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     );
   }
 
-  static String? _pickStreamUrl(Map<String, dynamic> stream) {
-    final base = stream['base_url']?.toString() ?? stream['baseUrl']?.toString();
-    if (base != null && base.isNotEmpty) return base;
-    final backups =
-        (stream['backup_url'] ?? stream['backupUrl']) as List<dynamic>?;
-    if (backups != null && backups.isNotEmpty) {
-      return backups.first?.toString();
-    }
-    return null;
-  }
-
   Future<void> _playVideo(
     VideoPlayerState playerState, {
     bool preservePosition = false,
@@ -198,10 +197,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     final playUrlInfo = playerState.playUrlInfo;
     if (playUrlInfo == null) return;
 
-    String? videoUrl;
-    String? audioUrl;
     final currentQn = playerState.currentQuality;
     final currentCid = playerState.currentCid;
+    final codecPref = playerState.codecPreference;
 
     final bool cidChanged = currentCid != null && currentCid != _currentCid;
     if (cidChanged) {
@@ -210,60 +208,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       _currentCid = currentCid;
     }
 
-    if (playUrlInfo['dash'] is Map) {
-      final dash = playUrlInfo['dash'] as Map<String, dynamic>;
-      final videos = (dash['video'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .toList();
-      final audios = (dash['audio'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .toList();
-
-      if (videos.isNotEmpty) {
-        final matchQn = videos
-            .where((v) => (v['id'] as num?)?.toInt() == currentQn)
-            .toList();
-        final candidates = matchQn.isNotEmpty ? matchQn : videos;
-
-        if (_isMobile) {
-          final avcStream = candidates
-              .where((v) => (v['codecs'] ?? '').toString().startsWith('avc'))
-              .toList();
-          final selected = avcStream.isNotEmpty
-              ? avcStream.first
-              : candidates.last;
-          videoUrl = _pickStreamUrl(selected);
-        } else {
-          videoUrl = _pickStreamUrl(candidates.first);
-        }
-      }
-
-      if (audios.isNotEmpty) {
-        final dolbyAudio = dash['dolby']?['audio'] as List<dynamic>?;
-        final flacAudio = dash['flac']?['audio'] as Map<String, dynamic>?;
-        if (flacAudio != null) {
-          audioUrl = _pickStreamUrl(flacAudio);
-        } else if (dolbyAudio != null &&
-            dolbyAudio.isNotEmpty &&
-            dolbyAudio.first is Map<String, dynamic>) {
-          audioUrl = _pickStreamUrl(dolbyAudio.first as Map<String, dynamic>);
-        } else {
-          final sortedAudios = List<Map<String, dynamic>>.from(audios)
-            ..sort(
-              (a, b) => ((b['bandwidth'] as num?)?.toInt() ?? 0).compareTo(
-                (a['bandwidth'] as num?)?.toInt() ?? 0,
-              ),
-            );
-          audioUrl = _pickStreamUrl(sortedAudios.first);
-        }
-      }
-    } else if (playUrlInfo['durl'] is List &&
-        (playUrlInfo['durl'] as List).isNotEmpty) {
-      videoUrl = playUrlInfo['durl'][0]['url']?.toString();
-    }
+    final selectedVideo = StreamSelector.selectVideoStream(
+      playUrlInfo,
+      targetQn: currentQn,
+      isMobile: _isMobile,
+      codecPreference: codecPref,
+    );
+    final selectedAudio = StreamSelector.selectAudioStream(playUrlInfo);
+    final videoUrl = selectedVideo?.url;
+    final audioUrl = selectedAudio?.url;
+    _currentAudioLabel = selectedAudio?.label;
 
     if (videoUrl == null ||
-        (videoUrl == _currentUrl && currentQn == _currentQuality)) {
+        (videoUrl == _currentUrl &&
+            currentQn == _currentQuality &&
+            codecPref == _currentCodecPref)) {
       return;
     }
 
@@ -286,6 +245,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     final int myGen = ++_openGeneration;
     _currentUrl = videoUrl;
     _currentQuality = currentQn;
+    _currentCodecPref = codecPref;
 
     final headers = {
       'User-Agent':
@@ -293,6 +253,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       'Referer': 'https://www.bilibili.com',
     };
 
+    debugPrint(
+      '[SimpleBili] Video: ${selectedVideo?.summaryText} | Audio: $_currentAudioLabel',
+    );
     debugPrint('[SimpleBili] videoUrl: ${Formatters.safePreview(videoUrl)}');
     debugPrint('[SimpleBili] audioUrl: ${Formatters.safePreview(audioUrl)}');
 
@@ -506,29 +469,104 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF1A1A1A),
-      builder: (context) {
-        return SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: state.availableQualities.map((quality) {
-              final qn = quality['qn'] as int;
-              return ListTile(
-                title: Text(
-                  quality['desc']?.toString() ?? '${qn}P',
-                  style: const TextStyle(color: Colors.white),
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        return Consumer(
+          builder: (context, sheetRef, _) {
+            final liveState = sheetRef.watch(playerProvider(widget.bvid));
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.65,
                 ),
-                trailing: state.currentQuality == qn
-                    ? const Icon(Icons.check, color: Color(0xFFFB7299))
-                    : null,
-                onTap: () {
-                  ref
-                      .read(playerProvider(widget.bvid).notifier)
-                      .changeQuality(qn);
-                  Navigator.of(context).pop();
-                },
-              );
-            }).toList(),
-          ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                      child: Row(
+                        children: [
+                          const Text(
+                            '清晰度与编码',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const Spacer(),
+                          if (_currentAudioLabel != null)
+                            Text(
+                              '音轨: $_currentAudioLabel',
+                              style: const TextStyle(
+                                color: Colors.white54,
+                                fontSize: 12,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      child: Wrap(
+                        spacing: 8,
+                        children: VideoCodecPreference.values.map((pref) {
+                          final selected = liveState.codecPreference == pref;
+                          return ChoiceChip(
+                            label: Text(pref.label),
+                            selected: selected,
+                            onSelected: (_) {
+                              sheetRef
+                                  .read(playerProvider(widget.bvid).notifier)
+                                  .changeCodecPreference(pref);
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                    const Divider(height: 1, color: Colors.white10),
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: liveState.availableQualities.map((quality) {
+                          final qn = quality['qn'] as int;
+                          final meta = quality['meta']?.toString() ?? '';
+                          return ListTile(
+                            title: Text(
+                              quality['desc']?.toString() ?? '${qn}P',
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                            subtitle: meta.isNotEmpty
+                                ? Text(
+                                    meta,
+                                    style: const TextStyle(
+                                      color: Colors.white54,
+                                      fontSize: 12,
+                                    ),
+                                  )
+                                : null,
+                            trailing: liveState.currentQuality == qn
+                                ? const Icon(
+                                    Icons.check,
+                                    color: Color(0xFFFB7299),
+                                  )
+                                : null,
+                            onTap: () {
+                              sheetRef
+                                  .read(playerProvider(widget.bvid).notifier)
+                                  .changeQuality(qn);
+                              Navigator.of(sheetContext).pop();
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         );
       },
     );
@@ -692,12 +730,17 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       final urlChanged = next.playUrlInfo != previous?.playUrlInfo;
       final qualityChanged =
           previous != null && next.currentQuality != previous.currentQuality;
+      final codecChanged =
+          previous != null && next.codecPreference != previous.codecPreference;
       final cidChanged =
           previous != null && next.currentCid != previous.currentCid;
 
       if (next.playUrlInfo != null &&
-          (urlChanged || qualityChanged || cidChanged)) {
-        _playVideo(next, preservePosition: qualityChanged && !cidChanged);
+          (urlChanged || qualityChanged || codecChanged || cidChanged)) {
+        _playVideo(
+          next,
+          preservePosition: (qualityChanged || codecChanged) && !cidChanged,
+        );
       }
 
       if (next.speed != player.state.rate) {

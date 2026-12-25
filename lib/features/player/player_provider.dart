@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models.dart';
+import 'stream_selector.dart';
 import 'video_service.dart';
 
 class VideoPlayerState {
@@ -9,6 +11,7 @@ class VideoPlayerState {
   final Map<String, dynamic>? playUrlInfo;
   final double speed;
   final int currentQuality;
+  final VideoCodecPreference codecPreference;
   final List<Map<String, dynamic>> availableQualities;
   final bool isFavoriting;
   final int? currentCid;
@@ -30,12 +33,13 @@ class VideoPlayerState {
     this.playUrlInfo,
     this.speed = 1.0,
     this.currentQuality = 80,
+    this.codecPreference = VideoCodecPreference.auto,
     this.availableQualities = const [
-      {'qn': 116, 'desc': '1080P 60FPS'},
-      {'qn': 80, 'desc': '1080P'},
-      {'qn': 64, 'desc': '720P'},
-      {'qn': 32, 'desc': '480P'},
-      {'qn': 16, 'desc': '360P'},
+      {'qn': 116, 'desc': '1080P 60FPS', 'meta': ''},
+      {'qn': 80, 'desc': '1080P', 'meta': ''},
+      {'qn': 64, 'desc': '720P', 'meta': ''},
+      {'qn': 32, 'desc': '480P', 'meta': ''},
+      {'qn': 16, 'desc': '360P', 'meta': ''},
     ],
     this.isFavoriting = false,
     this.currentCid,
@@ -71,6 +75,7 @@ class VideoPlayerState {
     Map<String, dynamic>? playUrlInfo,
     double? speed,
     int? currentQuality,
+    VideoCodecPreference? codecPreference,
     List<Map<String, dynamic>>? availableQualities,
     bool? isFavoriting,
     int? currentCid,
@@ -94,6 +99,7 @@ class VideoPlayerState {
       playUrlInfo: playUrlInfo ?? this.playUrlInfo,
       speed: speed ?? this.speed,
       currentQuality: currentQuality ?? this.currentQuality,
+      codecPreference: codecPreference ?? this.codecPreference,
       availableQualities: availableQualities ?? this.availableQualities,
       isFavoriting: isFavoriting ?? this.isFavoriting,
       currentCid: currentCid ?? this.currentCid,
@@ -121,42 +127,9 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
 
   PlayerNotifier(this._service, this._bvid) : super(const VideoPlayerState());
 
-  static List<Map<String, dynamic>>? _extractQualities(
-    Map<String, dynamic> playInfo,
-  ) {
-    final dash = playInfo['dash'];
-    if (dash is! Map) return null;
-    final videos = dash['video'] as List<dynamic>? ?? const [];
-    final seen = <int>{};
-    final qualities = <Map<String, dynamic>>[];
-    for (final v in videos) {
-      if (v is Map && v['id'] is num) {
-        final id = (v['id'] as num).toInt();
-        if (seen.add(id)) {
-          qualities.add({'qn': id, 'desc': qualityName(id)});
-        }
-      }
-    }
-    qualities.sort((a, b) => (b['qn'] as int).compareTo(a['qn'] as int));
-    return qualities;
-  }
-
-  static String qualityName(int qn) {
-    const map = {
-      127: '8K 超高清',
-      126: '杜比视界',
-      125: 'HDR 真彩',
-      120: '4K 超清',
-      116: '1080P 60FPS',
-      112: '1080P 高码率',
-      80: '1080P',
-      74: '720P 60FPS',
-      64: '720P',
-      32: '480P',
-      16: '360P',
-    };
-    return map[qn] ?? '${qn}P';
-  }
+  static bool get _isMobile =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
 
   Future<void> loadVideo({int? cid}) async {
     if (!mounted) return;
@@ -185,16 +158,21 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
       final isFavoured = results[3] as bool;
       final subtitleTracks = results[4] as List<SubtitleTrack>;
 
-      final qualities = _extractQualities(playInfo);
-      final bestQn = (qualities != null && qualities.isNotEmpty)
-          ? qualities.first['qn'] as int
-          : ((playInfo['quality'] as num?)?.toInt() ?? state.currentQuality);
+      final qualities = StreamSelector.extractQualitiesWithMeta(
+        playInfo,
+        isMobile: _isMobile,
+        codecPreference: state.codecPreference,
+      );
+      final bestQn = StreamSelector.pickBestDefaultQuality(
+        qualities,
+        fallback: (playInfo['quality'] as num?)?.toInt() ?? state.currentQuality,
+      );
 
       state = state.copyWith(
         isLoading: false,
         videoInfo: info,
         playUrlInfo: playInfo,
-        availableQualities: qualities,
+        availableQualities: qualities.isNotEmpty ? qualities : null,
         currentCid: targetCid,
         currentQuality: bestQn,
         isLiked: isLiked,
@@ -227,13 +205,18 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
 
       final playInfo = results[0] as Map<String, dynamic>;
       final subtitleTracks = results[1] as List<SubtitleTrack>;
-      final qualities = _extractQualities(playInfo);
+      final qualities = StreamSelector.extractQualitiesWithMeta(
+        playInfo,
+        isMobile: _isMobile,
+        codecPreference: state.codecPreference,
+      );
 
       int nextQn = state.currentQuality;
-      if (qualities != null &&
-          qualities.isNotEmpty &&
-          !qualities.any((q) => q['qn'] == nextQn)) {
-        nextQn = qualities.first['qn'] as int;
+      if (qualities.isNotEmpty && !qualities.any((q) => q['qn'] == nextQn)) {
+        nextQn = StreamSelector.pickBestDefaultQuality(
+          qualities,
+          fallback: state.currentQuality,
+        );
       }
 
       state = state.copyWith(
@@ -241,7 +224,7 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
         playUrlInfo: playInfo,
         currentCid: cid,
         currentQuality: nextQn,
-        availableQualities: qualities,
+        availableQualities: qualities.isNotEmpty ? qualities : null,
         subtitleTracks: subtitleTracks,
       );
     } catch (e) {
@@ -265,6 +248,24 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
     state = state.copyWith(autoPlayNext: enabled);
   }
 
+  void changeCodecPreference(VideoCodecPreference pref) {
+    if (state.codecPreference == pref || !mounted) return;
+    final playInfo = state.playUrlInfo;
+    final updatedQualities = playInfo != null
+        ? StreamSelector.extractQualitiesWithMeta(
+            playInfo,
+            isMobile: _isMobile,
+            codecPreference: pref,
+          )
+        : state.availableQualities;
+    state = state.copyWith(
+      codecPreference: pref,
+      availableQualities: updatedQualities.isNotEmpty
+          ? updatedQualities
+          : state.availableQualities,
+    );
+  }
+
   Future<void> changeQuality(int qn) async {
     if (state.currentQuality == qn || !mounted) return;
     final dashVideos =
@@ -284,7 +285,16 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
     try {
       final playInfo = await _service.getPlayUrl(_bvid, cid, qn: qn);
       if (!mounted) return;
-      state = state.copyWith(isLoading: false, playUrlInfo: playInfo);
+      final qualities = StreamSelector.extractQualitiesWithMeta(
+        playInfo,
+        isMobile: _isMobile,
+        codecPreference: state.codecPreference,
+      );
+      state = state.copyWith(
+        isLoading: false,
+        playUrlInfo: playInfo,
+        availableQualities: qualities.isNotEmpty ? qualities : null,
+      );
     } catch (e) {
       if (!mounted) return;
       state = state.copyWith(isLoading: false, error: '切换清晰度失败: $e');
@@ -296,7 +306,6 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
     state = state.copyWith(speed: speed);
   }
 
-  /// 乐观更新点赞 / 取消点赞，点击瞬间变色反馈，失败回滚
   Future<bool> toggleLike() async {
     final aid = state.aid;
     if (aid == null || _isTogglingLike) return state.isLiked;

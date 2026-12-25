@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'search_provider.dart';
+import '../../core/formatters.dart';
 import '../../shared/video_card.dart';
+import 'search_provider.dart';
 
 class SearchPage extends ConsumerStatefulWidget {
   const SearchPage({super.key});
@@ -14,21 +15,32 @@ class SearchPage extends ConsumerStatefulWidget {
 class _SearchPageState extends ConsumerState<SearchPage> {
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
+  String? _detectedBvid;
 
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
+    _searchController.addListener(_onInputChanged);
   }
 
   @override
   void dispose() {
+    _searchController.removeListener(_onInputChanged);
     _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
+  void _onInputChanged() {
+    final bvid = Formatters.extractBvid(_searchController.text);
+    if (bvid != _detectedBvid) {
+      setState(() => _detectedBvid = bvid);
+    }
+  }
+
   void _onScroll() {
+    if (!_scrollController.hasClients) return;
     if (_scrollController.position.pixels >=
         _scrollController.position.maxScrollExtent - 200) {
       ref.read(searchProvider.notifier).loadMore();
@@ -37,10 +49,20 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   void _performSearch() {
     final text = _searchController.text.trim();
-    if (text.isNotEmpty) {
-      ref.read(searchProvider.notifier).search(text);
+    if (text.isEmpty) return;
+
+    final bvid = Formatters.extractBvid(text);
+    if (bvid != null &&
+        (text == bvid ||
+            text.contains('bilibili.com') ||
+            text.contains('b23.tv'))) {
       FocusScope.of(context).unfocus();
+      context.push('/player/$bvid');
+      return;
     }
+
+    ref.read(searchProvider.notifier).search(text);
+    FocusScope.of(context).unfocus();
   }
 
   @override
@@ -51,9 +73,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       appBar: AppBar(
         title: TextField(
           controller: _searchController,
+          autofocus: true,
           decoration: const InputDecoration(
-            hintText: 'Search videos...',
+            hintText: '搜索视频，或粘贴 BV 号 / B 站链接...',
             border: InputBorder.none,
+            filled: false,
             hintStyle: TextStyle(color: Colors.white54),
           ),
           style: const TextStyle(color: Colors.white),
@@ -61,10 +85,43 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           onSubmitted: (_) => _performSearch(),
         ),
         actions: [
-          IconButton(icon: const Icon(Icons.search), onPressed: _performSearch),
+          if (_searchController.text.isNotEmpty)
+            IconButton(
+              icon: const Icon(Icons.clear),
+              tooltip: '清空',
+              onPressed: () {
+                _searchController.clear();
+              },
+            ),
+          IconButton(
+            icon: const Icon(Icons.search),
+            tooltip: '搜索',
+            onPressed: _performSearch,
+          ),
         ],
       ),
-      body: _buildBody(searchState),
+      body: Column(
+        children: [
+          if (_detectedBvid != null)
+            Material(
+              color: const Color(0xFF1B1C20),
+              child: ListTile(
+                leading: const Icon(
+                  Icons.play_circle_fill,
+                  color: Color(0xFFFB7299),
+                ),
+                title: Text('直达视频 $_detectedBvid'),
+                subtitle: const Text(
+                  '点击立即打开播放页',
+                  style: TextStyle(fontSize: 12, color: Colors.white54),
+                ),
+                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                onTap: () => context.push('/player/$_detectedBvid'),
+              ),
+            ),
+          Expanded(child: _buildBody(searchState)),
+        ],
+      ),
     );
   }
 
@@ -76,15 +133,20 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     }
 
     if (state.error != null && state.items.isEmpty) {
-      return Center(child: Text('Search failed: ${state.error}'));
+      return Center(child: Text('搜索失败: ${state.error}'));
     }
 
     if (!state.isLoading && state.items.isEmpty && state.keyword.isNotEmpty) {
-      return const Center(child: Text('No videos found'));
+      return const Center(child: Text('未找到相关视频'));
     }
 
     if (state.items.isEmpty) {
-      return const Center(child: Text('Enter keywords to search'));
+      return const Center(
+        child: Text(
+          '输入关键词搜索，或直接粘贴 BV 号 / 视频链接直达',
+          style: TextStyle(color: Colors.white54),
+        ),
+      );
     }
 
     return GridView.builder(
@@ -92,8 +154,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       padding: const EdgeInsets.all(12),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 300,
-        childAspectRatio: 1.1,
-        crossAxisSpacing: 8,
+        childAspectRatio: 1.05,
+        crossAxisSpacing: 10,
         mainAxisSpacing: 12,
       ),
       itemCount: state.items.length + (state.hasMore ? 1 : 0),
@@ -104,38 +166,21 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           );
         }
 
-        final item = state.items[index];
-        final String title =
-            (item['title'] as String?)?.replaceAll(RegExp(r'<[^>]*>'), '') ??
-            'No Title';
-        final cover = item['pic']?.startsWith('http') == true
-            ? item['pic']
-            : 'https:${item['pic'] ?? ''}';
-        final author = item['author'] ?? 'Unknown';
-        final viewCount = item['play']?.toString() ?? '0';
-        final durationText = item['duration'] ?? '';
-        final bvid = item['bvid'] ?? '';
-
-        // Extract date if possible
-        String? date;
-        if (item['pubdate'] != null) {
-          final dt = DateTime.fromMillisecondsSinceEpoch(
-            item['pubdate'] * 1000,
-          );
-          date = '${dt.year}-${dt.month}-${dt.day}';
-        }
-
+        final video = state.items[index];
         return VideoCard(
-          title: title,
-          cover: cover!,
-          author: author,
-          viewCount: (viewCount.length > 4)
-              ? '${(int.parse(viewCount) / 10000).toStringAsFixed(1)}万'
-              : viewCount,
-          duration: durationText,
-          date: date,
+          title: video.title.isEmpty ? '无标题' : video.title,
+          cover: video.cover,
+          author: video.author,
+          viewCount: video.viewCount,
+          duration: video.duration,
+          date: video.date,
+          onAuthorTap: video.authorMid != null && video.authorMid!.isNotEmpty
+              ? () => context.push('/up/${video.authorMid}')
+              : null,
           onTap: () {
-            context.push('/player/$bvid');
+            if (video.bvid.isNotEmpty) {
+              context.push('/player/${video.bvid}');
+            }
           },
         );
       },

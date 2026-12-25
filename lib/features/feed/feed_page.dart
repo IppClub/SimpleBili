@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../core/models.dart';
+import '../../shared/dynamic_card.dart';
 import '../auth/auth_provider.dart';
 import 'feed_provider.dart';
-import '../../shared/dynamic_card.dart';
 
 class FeedPage extends ConsumerStatefulWidget {
   const FeedPage({super.key});
@@ -14,28 +15,6 @@ class FeedPage extends ConsumerStatefulWidget {
 
 class _FeedPageState extends ConsumerState<FeedPage> {
   final ScrollController _scrollController = ScrollController();
-
-  int _statValue(dynamic value) {
-    if (value == null) return 0;
-    if (value is int) return value;
-    if (value is double) return value.toInt();
-    if (value is num) return value.toInt();
-    if (value is String) return int.tryParse(value) ?? 0;
-    if (value is Map) {
-      final candidates = [
-        value['count'],
-        value['value'],
-        value['num'],
-        value['num_str'],
-        value['total'],
-      ];
-      for (final candidate in candidates) {
-        final parsed = _statValue(candidate);
-        if (parsed != 0) return parsed;
-      }
-    }
-    return 0;
-  }
 
   @override
   void initState() {
@@ -50,9 +29,47 @@ class _FeedPageState extends ConsumerState<FeedPage> {
   }
 
   void _onScroll() {
+    if (!_scrollController.hasClients) return;
     if (_scrollController.position.pixels >=
         _scrollController.position.maxScrollExtent - 400) {
       ref.read(feedProvider.notifier).fetchMore();
+    }
+  }
+
+  Future<void> _handleLike(DynamicVideoItem item) async {
+    try {
+      final liked = await ref.read(feedProvider.notifier).toggleLike(item);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(liked ? '点赞成功' : '已取消点赞'),
+          duration: const Duration(milliseconds: 1200),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('点赞操作失败: $e')));
+    }
+  }
+
+  Future<void> _handleAddToView(String bvid) async {
+    try {
+      await ref.read(feedProvider.notifier).addToView(bvid);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('已加入稍后再看'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('操作失败: $e')));
     }
   }
 
@@ -62,8 +79,18 @@ class _FeedPageState extends ConsumerState<FeedPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Dynamic Feed'),
+        title: const Text('关注动态'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.watch_later_outlined),
+            tooltip: '稍后再看',
+            onPressed: () => context.push('/toview'),
+          ),
+          IconButton(
+            icon: const Icon(Icons.history),
+            tooltip: '观看历史',
+            onPressed: () => context.push('/history'),
+          ),
           IconButton(
             icon: const Icon(Icons.star_outline),
             tooltip: '我的收藏',
@@ -71,16 +98,18 @@ class _FeedPageState extends ConsumerState<FeedPage> {
           ),
           IconButton(
             icon: const Icon(Icons.search),
+            tooltip: '搜索',
             onPressed: () => context.push('/search'),
           ),
           IconButton(
             icon: const Icon(Icons.logout),
+            tooltip: '退出登录',
             onPressed: () async {
               final confirm = await showDialog<bool>(
                 context: context,
                 builder: (context) => AlertDialog(
                   title: const Text('退出登录'),
-                  content: const Text('确定要退出登录吗？'),
+                  content: const Text('确定要退出当前账号吗？'),
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.of(context).pop(false),
@@ -97,127 +126,172 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                 ),
               );
               if (confirm == true) {
-                ref.read(authProvider.notifier).logout();
+                await ref.read(authProvider.notifier).logout();
               }
             },
           ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: () => ref.read(feedProvider.notifier).refresh(),
-        child: _buildBody(feedState),
+      body: Column(
+        children: [
+          if (feedState.groups.isNotEmpty) _buildGroupBar(feedState),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: () => ref.read(feedProvider.notifier).refresh(),
+              child: _buildBody(feedState),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGroupBar(FeedState state) {
+    return Container(
+      height: 46,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: Theme.of(context).scaffoldBackgroundColor,
+        border: Border(
+          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 780),
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                label: const Text('全部关注'),
+                selected: state.selectedTagId == null,
+                onSelected: (_) =>
+                    ref.read(feedProvider.notifier).selectGroup(null),
+              ),
+            ),
+            ...state.groups.map((group) {
+              final selected = state.selectedTagId == group.tagId;
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: Text('${group.name} (${group.count})'),
+                  selected: selected,
+                  onSelected: (_) =>
+                      ref.read(feedProvider.notifier).selectGroup(group.tagId),
+                ),
+              );
+            }),
+          ],
+        ),
       ),
     );
   }
 
   Widget _buildBody(FeedState state) {
-    if (state.isLoading && state.items.isEmpty) {
+    if ((state.isLoading && state.items.isEmpty) || state.isLoadingGroup) {
       return const Center(child: CircularProgressIndicator());
     }
 
     if (state.error != null && state.items.isEmpty) {
       return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text('Failed to load: ${state.error}'),
-            const SizedBox(height: 16),
-            ElevatedButton(
-              onPressed: () => ref.read(feedProvider.notifier).refresh(),
-              child: const Text('Retry'),
-            ),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text('加载失败: ${state.error}', textAlign: TextAlign.center),
+              const SizedBox(height: 16),
+              ElevatedButton(
+                onPressed: () => ref.read(feedProvider.notifier).refresh(),
+                child: const Text('重试'),
+              ),
+            ],
+          ),
         ),
       );
     }
 
-    // Switched from GridView to ListView for native-like dynamic feed
-    return ListView.builder(
-      controller: _scrollController,
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      itemCount: state.items.length + (state.hasMore ? 1 : 0),
-      itemBuilder: (context, index) {
-        if (index == state.items.length) {
-          return const Padding(
-            padding: EdgeInsets.all(20.0),
-            child: Center(child: CircularProgressIndicator()),
-          );
-        }
+    final visibleItems = state.visibleItems;
+    if (visibleItems.isEmpty) {
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          const SizedBox(height: 120),
+          Center(
+            child: Column(
+              children: [
+                Text(
+                  state.selectedTagId != null
+                      ? '该分组在当前已加载的动态中暂无新投稿'
+                      : '暂无关注动态',
+                  style: const TextStyle(color: Colors.white54),
+                ),
+                if (state.hasMore && state.selectedTagId != null) ...[
+                  const SizedBox(height: 12),
+                  OutlinedButton(
+                    onPressed: () =>
+                        ref.read(feedProvider.notifier).fetchMore(),
+                    child: const Text('继续加载更早动态'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      );
+    }
 
-        final item = state.items[index];
-        // debugPrint('DYNAMIC_ITEM: ${item}');
-        final modules = item['modules'] ?? {};
-        final moduleDynamic = modules['module_dynamic'] ?? {};
-        final moduleAuthor = modules['module_author'] ?? {};
-
-        final major = moduleDynamic['major'] ?? {};
-        final archive = major['archive'] ?? {};
-
-        // Data extraction
-        final title = archive['title'] ?? 'No Title';
-        final cover = archive['cover'] ?? '';
-        final authorName = moduleAuthor['name'] ?? 'Unknown';
-        final authorFace = moduleAuthor['face'] ?? '';
-        final publishTime = moduleAuthor['pub_time'] ?? '';
-        final viewCount =
-            archive['stat']?['play'] ?? archive['stat']?['view'] ?? '0';
-        final danmaku = archive['stat']?['danmaku'] ?? '0';
-        final durationText = archive['duration_text'] ?? '';
-        final bvid = archive['bvid'] ?? '';
-        final mid = moduleAuthor['mid']?.toString() ?? '';
-
-        final moduleStat = modules['module_stat'] ?? {};
-        final likeCount = _statValue(
-          moduleStat['like'] ??
-              moduleStat['like_count'] ??
-              moduleStat['thumb_up'] ??
-              archive['stat']?['like'] ??
-              archive['stat']?['like_count'],
-        ).toString();
-        final commentCount = _statValue(
-          moduleStat['reply'] ??
-              moduleStat['comment'] ??
-              moduleStat['comment_count'] ??
-              moduleStat['reply_count'] ??
-              archive['stat']?['reply'] ??
-              archive['stat']?['comment'] ??
-              archive['stat']?['reply_count'],
-        ).toString();
-        final forwardCount = _statValue(
-          moduleStat['forward'] ??
-              moduleStat['share'] ??
-              moduleStat['share_count'],
-        ).toString();
-        final dynamicId = item['id_str'] ?? '';
-        final shareUrl = dynamicId.isNotEmpty
-            ? 'https://t.bilibili.com/$dynamicId'
-            : 'https://www.bilibili.com/video/$bvid';
-
-        return DynamicCard(
-          authorName: authorName,
-          authorFace: authorFace,
-          publishTime: publishTime,
-          title: title,
-          cover: cover,
-          viewCount: viewCount.toString(),
-          danmakuCount: danmaku.toString(),
-          duration: durationText,
-          likeCount: likeCount,
-          commentCount: commentCount,
-          forwardCount: forwardCount,
-          shareUrl: shareUrl,
-          onAuthorTap: () {
-            if (mid.isNotEmpty) {
-              context.push('/up/$mid');
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 780),
+        child: ListView.builder(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          itemCount: visibleItems.length + (state.hasMore ? 1 : 0),
+          itemBuilder: (context, index) {
+            if (index == visibleItems.length) {
+              return const Padding(
+                padding: EdgeInsets.all(20.0),
+                child: Center(child: CircularProgressIndicator()),
+              );
             }
+
+            final item = visibleItems[index];
+            return DynamicCard(
+              authorName: item.authorName,
+              authorFace: item.authorFace,
+              publishTime: item.publishTime,
+              title: item.title,
+              cover: item.cover,
+              viewCount: item.viewCount,
+              danmakuCount: item.danmakuCount,
+              duration: item.duration,
+              likeCount: item.likeCount,
+              isLiked: item.isLiked,
+              commentCount: item.commentCount,
+              forwardCount: item.forwardCount,
+              shareUrl: item.shareUrl,
+              onAuthorTap: () {
+                if (item.authorMid.isNotEmpty) {
+                  context.push('/up/${item.authorMid}');
+                }
+              },
+              onTap: () {
+                if (item.bvid.isNotEmpty) {
+                  context.push('/player/${item.bvid}');
+                }
+              },
+              onLikeTap: () => _handleLike(item),
+              onAddToView: item.bvid.isNotEmpty
+                  ? () => _handleAddToView(item.bvid)
+                  : null,
+            );
           },
-          onTap: () {
-            if (bvid.isNotEmpty) {
-              context.push('/player/$bvid');
-            }
-          },
-        );
-      },
+        ),
+      ),
     );
   }
 }

@@ -1,14 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/models.dart';
 import 'favorite_service.dart';
-
-// ── 收藏夹列表 ──
 
 class FavoriteListState {
   final bool isLoading;
   final String? error;
-  final List<dynamic> folders;
+  final List<Map<String, dynamic>> folders;
 
-  FavoriteListState({
+  const FavoriteListState({
     this.isLoading = false,
     this.error,
     this.folders = const [],
@@ -17,7 +16,7 @@ class FavoriteListState {
   FavoriteListState copyWith({
     bool? isLoading,
     String? error,
-    List<dynamic>? folders,
+    List<Map<String, dynamic>>? folders,
     bool clearError = false,
   }) {
     return FavoriteListState(
@@ -31,7 +30,7 @@ class FavoriteListState {
 class FavoriteListNotifier extends StateNotifier<FavoriteListState> {
   final FavoriteService _service;
 
-  FavoriteListNotifier(this._service) : super(FavoriteListState()) {
+  FavoriteListNotifier(this._service) : super(const FavoriteListState()) {
     load();
   }
 
@@ -54,17 +53,15 @@ final favoriteListProvider =
       return FavoriteListNotifier(ref.read(favoriteServiceProvider));
     });
 
-// ── 收藏夹内视频列表 ──
-
 class FavoriteDetailState {
   final bool isLoading;
   final String? error;
-  final List<dynamic> videos;
+  final List<VideoSummary> videos;
   final int page;
   final bool hasMore;
   final Map<String, dynamic>? info;
 
-  FavoriteDetailState({
+  const FavoriteDetailState({
     this.isLoading = false,
     this.error,
     this.videos = const [],
@@ -76,7 +73,7 @@ class FavoriteDetailState {
   FavoriteDetailState copyWith({
     bool? isLoading,
     String? error,
-    List<dynamic>? videos,
+    List<VideoSummary>? videos,
     int? page,
     bool? hasMore,
     Map<String, dynamic>? info,
@@ -98,7 +95,7 @@ class FavoriteDetailNotifier extends StateNotifier<FavoriteDetailState> {
   final int mediaId;
 
   FavoriteDetailNotifier(this._service, this.mediaId)
-    : super(FavoriteDetailState()) {
+    : super(const FavoriteDetailState()) {
     load();
   }
 
@@ -108,19 +105,17 @@ class FavoriteDetailNotifier extends StateNotifier<FavoriteDetailState> {
       isLoading: true,
       clearError: true,
       page: 1,
-      videos: [],
+      videos: const [],
     );
     try {
-      final data = await _service.getFavoriteVideos(mediaId, page: 1);
+      final result = await _service.getFavoriteVideos(mediaId, page: 1);
       if (!mounted) return;
-      final medias = data['medias'] as List? ?? [];
-      final hasMore = data['has_more'] ?? false;
       state = state.copyWith(
         isLoading: false,
-        videos: medias,
-        info: data['info'],
+        videos: result.videos,
+        info: result.info,
         page: 1,
-        hasMore: hasMore,
+        hasMore: result.hasMore,
       );
     } catch (e) {
       if (!mounted) return;
@@ -133,14 +128,13 @@ class FavoriteDetailNotifier extends StateNotifier<FavoriteDetailState> {
     state = state.copyWith(isLoading: true);
     try {
       final nextPage = state.page + 1;
-      final data = await _service.getFavoriteVideos(mediaId, page: nextPage);
+      final result = await _service.getFavoriteVideos(mediaId, page: nextPage);
       if (!mounted) return;
-      final medias = data['medias'] as List? ?? [];
       state = state.copyWith(
         isLoading: false,
-        videos: [...state.videos, ...medias],
+        videos: [...state.videos, ...result.videos],
         page: nextPage,
-        hasMore: data['has_more'] ?? false,
+        hasMore: result.hasMore,
       );
     } catch (e) {
       if (!mounted) return;
@@ -150,7 +144,7 @@ class FavoriteDetailNotifier extends StateNotifier<FavoriteDetailState> {
 }
 
 final favoriteDetailProvider =
-    StateNotifierProvider.family<
+    StateNotifierProvider.autoDispose.family<
       FavoriteDetailNotifier,
       FavoriteDetailState,
       int

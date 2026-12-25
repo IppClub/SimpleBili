@@ -1,14 +1,16 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
-import 'package:go_router/go_router.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../features/auth/auth_provider.dart';
 import '../features/auth/login_page.dart';
-import '../features/feed/feed_page.dart';
-import '../features/search/search_page.dart';
-import '../features/player/player_page.dart';
-import '../features/up/up_space_page.dart';
 import '../features/favorite/favorite_page.dart';
+import '../features/feed/feed_page.dart';
+import '../features/library/history_page.dart';
+import '../features/library/toview_page.dart';
+import '../features/player/player_page.dart';
+import '../features/search/search_page.dart';
+import '../features/up/up_space_page.dart';
 
 class RouterRefreshNotifier extends ChangeNotifier {
   late final StreamSubscription<dynamic> _sub;
@@ -24,16 +26,61 @@ class RouterRefreshNotifier extends ChangeNotifier {
   }
 }
 
+class _SplashPage extends StatelessWidget {
+  const _SplashPage();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'SimpleBili',
+              style: TextStyle(
+                fontSize: 28,
+                fontWeight: FontWeight.bold,
+                color: Color(0xFFFB7299),
+              ),
+            ),
+            SizedBox(height: 16),
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: Color(0xFFFB7299),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 final routerProvider = Provider<GoRouter>((ref) {
   final authNotifier = ref.read(authProvider.notifier);
+  final refreshNotifier = RouterRefreshNotifier(authNotifier.stream);
+  ref.onDispose(refreshNotifier.dispose);
 
   return GoRouter(
-    initialLocation: '/',
-    refreshListenable: RouterRefreshNotifier(authNotifier.stream),
+    initialLocation: '/splash',
+    refreshListenable: refreshNotifier,
     routes: [
+      GoRoute(
+        path: '/splash',
+        builder: (context, state) => const _SplashPage(),
+      ),
       GoRoute(path: '/login', builder: (context, state) => const LoginPage()),
       GoRoute(path: '/', builder: (context, state) => const FeedPage()),
       GoRoute(path: '/search', builder: (context, state) => const SearchPage()),
+      GoRoute(path: '/toview', builder: (context, state) => const ToViewPage()),
+      GoRoute(
+        path: '/history',
+        builder: (context, state) => const HistoryPage(),
+      ),
       GoRoute(
         path: '/up/:mid',
         builder: (context, state) {
@@ -62,13 +109,17 @@ final routerProvider = Provider<GoRouter>((ref) {
     ],
     redirect: (context, state) {
       final authState = ref.read(authProvider);
-      final isAuth = authState.status == AuthStatus.authenticated;
-      final isGoingToLogin = state.uri.path == '/login';
+      final path = state.uri.path;
 
-      if (!isAuth && !isGoingToLogin) {
+      if (authState.status == AuthStatus.initial) {
+        return path == '/splash' ? null : '/splash';
+      }
+
+      final isAuth = authState.status == AuthStatus.authenticated;
+      if (!isAuth && path != '/login') {
         return '/login';
       }
-      if (isAuth && isGoingToLogin) {
+      if (isAuth && (path == '/login' || path == '/splash')) {
         return '/';
       }
       return null;

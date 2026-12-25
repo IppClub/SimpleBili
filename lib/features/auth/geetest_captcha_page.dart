@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
@@ -32,13 +35,49 @@ class GeetestCaptchaPage extends StatefulWidget {
 }
 
 class _GeetestCaptchaPageState extends State<GeetestCaptchaPage> {
+  static WebViewEnvironment? _sharedWebViewEnv;
+
   final GlobalKey webViewKey = GlobalKey();
   InAppWebViewController? webViewController;
+  WebViewEnvironment? _webViewEnvironment;
+  bool _envReady = false;
   bool _isLoading = true;
   String? _errorMessage;
 
   @override
+  void initState() {
+    super.initState();
+    _initWebViewEnvironment();
+  }
+
+  Future<void> _initWebViewEnvironment() async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      if (_sharedWebViewEnv == null) {
+        try {
+          final localAppData = Platform.environment['LOCALAPPDATA'];
+          final baseDir = (localAppData != null && localAppData.isNotEmpty)
+              ? '$localAppData\\SimpleBili\\WebView2'
+              : '${Directory.systemTemp.path}\\SimpleBili\\WebView2';
+          await Directory(baseDir).create(recursive: true);
+          _sharedWebViewEnv = await WebViewEnvironment.create(
+            settings: WebViewEnvironmentSettings(userDataFolder: baseDir),
+          );
+        } catch (e) {
+          debugPrint('[Geetest] WebViewEnvironment init fallback: $e');
+        }
+      }
+      _webViewEnvironment = _sharedWebViewEnv;
+    }
+    if (mounted) {
+      setState(() => _envReady = true);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final gtJs = jsonEncode(widget.gt);
+    final challengeJs = jsonEncode(widget.challenge);
+
     final String htmlContent =
         '''
 <!DOCTYPE html>
@@ -85,8 +124,8 @@ class _GeetestCaptchaPageState extends State<GeetestCaptchaPage> {
         function startCaptcha() {
           try {
             initGeetest({
-                gt: "${widget.gt}",
-                challenge: "${widget.challenge}",
+                gt: $gtJs,
+                challenge: $challengeJs,
                 offline: false,
                 new_captcha: true,
                 product: "embed",
@@ -114,7 +153,6 @@ class _GeetestCaptchaPageState extends State<GeetestCaptchaPage> {
           }
         }
 
-        // 动态加载 gt.js，避免 initialData 下 <head> 外部脚本加载时序问题
         var s = document.createElement('script');
         s.src = 'https://static.geetest.com/static/tools/gt.js';
         s.onload = function () {
@@ -131,7 +169,6 @@ class _GeetestCaptchaPageState extends State<GeetestCaptchaPage> {
         };
         document.head.appendChild(s);
 
-        // 超时兜底，防止用户无限等待
         setTimeout(function () {
           var el = document.getElementById('status');
           if (el && el.innerText === '正在加载验证码...') {
@@ -146,90 +183,109 @@ class _GeetestCaptchaPageState extends State<GeetestCaptchaPage> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('验证码校验')),
-      body: Stack(
-        children: [
-          InAppWebView(
-            key: webViewKey,
-            initialSettings: InAppWebViewSettings(
-              javaScriptEnabled: true,
-              transparentBackground: false,
-              isInspectable: true,
-              mixedContentMode: MixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
-              mediaPlaybackRequiresUserGesture: false,
-            ),
-            initialData: InAppWebViewInitialData(
-              data: htmlContent,
-              baseUrl: WebUri('https://www.bilibili.com'),
-              historyUrl: WebUri('https://www.bilibili.com'),
-            ),
-            onWebViewCreated: (controller) {
-              webViewController = controller;
-              controller.addJavaScriptHandler(
-                handlerName: 'onSuccess',
-                callback: (args) {
-                  final result = args[0];
-                  Navigator.of(context).pop(
-                    GeetestResult(
-                      validate: result['geetest_validate'],
-                      seccode: result['geetest_seccode'],
-                      challenge: result['geetest_challenge'],
+      body: !_envReady
+          ? const Center(child: CircularProgressIndicator())
+          : Stack(
+              children: [
+                InAppWebView(
+                  key: webViewKey,
+                  webViewEnvironment: _webViewEnvironment,
+                  initialSettings: InAppWebViewSettings(
+                    javaScriptEnabled: true,
+                    transparentBackground: false,
+                    isInspectable: kDebugMode,
+                    mixedContentMode:
+                        MixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
+                    mediaPlaybackRequiresUserGesture: false,
+                  ),
+                  initialData: InAppWebViewInitialData(
+                    data: htmlContent,
+                    baseUrl: WebUri('https://www.bilibili.com'),
+                    historyUrl: WebUri('https://www.bilibili.com'),
+                  ),
+                  onWebViewCreated: (controller) {
+                    webViewController = controller;
+                    controller.addJavaScriptHandler(
+                      handlerName: 'onSuccess',
+                      callback: (args) {
+                        if (!mounted || args.isEmpty || args[0] is! Map) return;
+                        final result = args[0] as Map;
+                        final validate = result['geetest_validate']?.toString();
+                        final seccode = result['geetest_seccode']?.toString();
+                        final challenge = result['geetest_challenge']
+                            ?.toString();
+                        if (validate == null ||
+                            seccode == null ||
+                            challenge == null) {
+                          return;
+                        }
+                        Navigator.of(context).pop(
+                          GeetestResult(
+                            validate: validate,
+                            seccode: seccode,
+                            challenge: challenge,
+                          ),
+                        );
+                      },
+                    );
+                    controller.addJavaScriptHandler(
+                      handlerName: 'onError',
+                      callback: (args) {
+                        if (!mounted) return;
+                        setState(() {
+                          _errorMessage =
+                              '验证失败: ${args.isNotEmpty ? args[0] : "unknown"}';
+                        });
+                      },
+                    );
+                  },
+                  onLoadStart: (controller, url) {
+                    if (!mounted) return;
+                    setState(() {
+                      _isLoading = true;
+                      _errorMessage = null;
+                    });
+                  },
+                  onLoadStop: (controller, url) {
+                    if (!mounted) return;
+                    setState(() {
+                      _isLoading = false;
+                    });
+                  },
+                  onReceivedError: (controller, request, error) {
+                    if (!mounted) return;
+                    setState(() {
+                      _isLoading = false;
+                      _errorMessage = '页面加载失败: ${error.description}';
+                    });
+                  },
+                  onConsoleMessage: (controller, consoleMessage) {
+                    debugPrint(
+                      '[Geetest] ${consoleMessage.messageLevel}: ${consoleMessage.message}',
+                    );
+                  },
+                ),
+                if (_isLoading)
+                  const Center(child: CircularProgressIndicator()),
+                if (_errorMessage != null)
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Container(
+                      margin: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.red.shade200),
+                      ),
+                      child: Text(
+                        _errorMessage!,
+                        style: const TextStyle(fontSize: 12, color: Colors.red),
+                      ),
                     ),
-                  );
-                },
-              );
-              controller.addJavaScriptHandler(
-                handlerName: 'onError',
-                callback: (args) {
-                  setState(() {
-                    _errorMessage =
-                        '验证失败: ${args.isNotEmpty ? args[0] : "unknown"}';
-                  });
-                },
-              );
-            },
-            onLoadStart: (controller, url) {
-              setState(() {
-                _isLoading = true;
-                _errorMessage = null;
-              });
-            },
-            onLoadStop: (controller, url) {
-              setState(() {
-                _isLoading = false;
-              });
-            },
-            onReceivedError: (controller, request, error) {
-              setState(() {
-                _isLoading = false;
-                _errorMessage = '页面加载失败: ${error.description}';
-              });
-            },
-            onConsoleMessage: (controller, consoleMessage) {
-              debugPrint(
-                '[Geetest] ${consoleMessage.messageLevel}: ${consoleMessage.message}',
-              );
-            },
-          ),
-          if (_isLoading) const Center(child: CircularProgressIndicator()),
-          if (_errorMessage != null)
-            Align(
-              alignment: Alignment.bottomCenter,
-              child: Container(
-                margin: const EdgeInsets.all(12),
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.red.shade200),
-                ),
-                child: Text(
-                  _errorMessage!,
-                  style: const TextStyle(fontSize: 12, color: Colors.red),
-                ),
-              ),
+                  ),
+              ],
             ),
-        ],
-      ),
     );
   }
 }

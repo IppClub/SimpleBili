@@ -36,7 +36,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   Future<Map<String, dynamic>?> _solveCaptcha(AuthNotifier notifier) async {
     final captcha = await notifier.prepareCaptchaForUi();
     if (captcha['status'] != true) {
-      _toast(captcha['message'] ?? '验证码初始化失败');
+      _toast(captcha['message']?.toString() ?? '验证码初始化失败');
       return null;
     }
 
@@ -46,6 +46,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       _toast('验证码参数无效');
       return null;
     }
+    if (!mounted) return null;
 
     final result = await Navigator.of(context).push<GeetestResult>(
       MaterialPageRoute(
@@ -110,6 +111,11 @@ class _LoginPageState extends ConsumerState<LoginPage> {
         return Consumer(
           builder: (context, ref, child) {
             final authState = ref.watch(authProvider);
+            final statusText = switch (authState.status) {
+              AuthStatus.waitingConfirm => '已扫码，请在手机确认登录',
+              AuthStatus.qrcodeExpired => '二维码已过期，请点击刷新',
+              _ => '请使用 B 站 APP 扫码登录',
+            };
             return AlertDialog(
               title: const Text('扫码登录'),
               content: SizedBox(
@@ -133,9 +139,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                       ),
                     const SizedBox(height: 10),
                     Text(
-                      authState.status == AuthStatus.waitingConfirm
-                          ? '请在手机确认登录'
-                          : '请使用 B 站 APP 扫码',
+                      statusText,
                       style: const TextStyle(fontSize: 12, color: Colors.grey),
                       textAlign: TextAlign.center,
                     ),
@@ -159,6 +163,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
         );
       },
     );
+    // 对话框关闭后停止后台轮询
+    notifier.stopQrPolling();
   }
 
   void _toast(String text) {
@@ -199,7 +205,12 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                     color: Color(0xFFFB7299),
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 6),
+                const Text(
+                  '无推荐流 · 无热搜 · 正向信息茧房',
+                  style: TextStyle(fontSize: 12, color: Colors.white54),
+                ),
+                const SizedBox(height: 18),
                 SegmentedButton<_UiLoginMode>(
                   segments: const [
                     ButtonSegment(value: _UiLoginMode.sms, label: Text('短信')),
@@ -242,7 +253,13 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                   const SizedBox(height: 14),
                   _fullButton(
                     busy ? null : () => _doSmsLogin(notifier),
-                    busy ? const CircularProgressIndicator() : const Text('登录'),
+                    busy
+                        ? const SizedBox(
+                            height: 18,
+                            width: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('登录'),
                   ),
                 ] else if (_mode == _UiLoginMode.cookie) ...[
                   _input(_sessdataController, 'SESSDATA', 'SESSDATA'),
@@ -253,7 +270,13 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                   const SizedBox(height: 14),
                   _fullButton(
                     busy ? null : () => _doCookieLogin(notifier),
-                    busy ? const CircularProgressIndicator() : const Text('登录'),
+                    busy
+                        ? const SizedBox(
+                            height: 18,
+                            width: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('登录'),
                   ),
                 ] else ...[
                   const Text(

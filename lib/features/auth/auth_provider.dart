@@ -1,6 +1,11 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/bili_client.dart';
+import '../../core/watch_progress_store.dart';
+import '../../shared/image_cache_manager.dart';
+import '../favorite/favorite_provider.dart';
+import '../feed/feed_provider.dart';
+import '../search/search_provider.dart';
 import 'auth_service.dart';
 
 enum AuthStatus {
@@ -16,7 +21,7 @@ enum AuthStatus {
   error,
 }
 
-enum LoginMethod { qrcode, cookie, password, sms }
+enum LoginMethod { qrcode, cookie, sms }
 
 class AuthState {
   final AuthStatus status;
@@ -27,9 +32,9 @@ class AuthState {
   final int smsCountdown;
   final String phone;
 
-  AuthState({
+  const AuthState({
     required this.status,
-    this.loginMethod = LoginMethod.qrcode,
+    this.loginMethod = LoginMethod.sms,
     this.qrcodeUrl,
     this.errorMessage,
     this.captchaKey,
@@ -41,6 +46,7 @@ class AuthState {
     AuthStatus? status,
     LoginMethod? loginMethod,
     String? qrcodeUrl,
+    bool clearQrcodeUrl = false,
     String? errorMessage,
     String? captchaKey,
     int? smsCountdown,
@@ -51,7 +57,7 @@ class AuthState {
     return AuthState(
       status: status ?? this.status,
       loginMethod: loginMethod ?? this.loginMethod,
-      qrcodeUrl: qrcodeUrl ?? this.qrcodeUrl,
+      qrcodeUrl: clearQrcodeUrl ? null : (qrcodeUrl ?? this.qrcodeUrl),
       errorMessage: clearErrorMessage
           ? null
           : (errorMessage ?? this.errorMessage),
@@ -69,7 +75,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Timer? _smsTimer;
 
   AuthNotifier(this._ref, this._authService)
-    : super(AuthState(status: AuthStatus.initial)) {
+    : super(const AuthState(status: AuthStatus.initial)) {
     _checkInitialLoginState();
   }
 
@@ -77,29 +83,35 @@ class AuthNotifier extends StateNotifier<AuthState> {
     final client = _ref.read(biliClientProvider);
     await client.init();
 
-    if (client.cookie.isNotEmpty) {
-      // Validate cookie is still working (will auto-attempt refresh if needed)
-      final isValid = await client.checkCookieValid();
-      if (isValid) {
-        state = state.copyWith(status: AuthStatus.authenticated);
-      } else {
-        await client.clearCookie();
-        state = state.copyWith(status: AuthStatus.unauthenticated);
-      }
-    } else {
+    if (client.cookie.isEmpty) {
       state = state.copyWith(status: AuthStatus.unauthenticated);
+      return;
+    }
+
+    final result = await client.checkCookieStatus();
+    if (!mounted) return;
+    switch (result) {
+      case CookieCheckResult.valid:
+        state = state.copyWith(status: AuthStatus.authenticated);
+      case CookieCheckResult.networkError:
+        // 启动时断网或临时网络波动：保留本地 Cookie 进入主界面，由页面自行重试
+        state = state.copyWith(status: AuthStatus.authenticated);
+      case CookieCheckResult.invalid:
+        await client.clearCookie();
+        if (!mounted) return;
+        state = state.copyWith(status: AuthStatus.unauthenticated);
     }
   }
 
   void setLoginMethod(LoginMethod method) {
+    stopQrPolling();
     state = state.copyWith(
       loginMethod: method,
       status: AuthStatus.unauthenticated,
-      qrcodeUrl: null,
+      clearQrcodeUrl: true,
       clearErrorMessage: true,
       clearCaptchaKey: true,
     );
-    _pollTimer?.cancel();
   }
 
   void setPhone(String phone) {
@@ -107,23 +119,32 @@ class AuthNotifier extends StateNotifier<AuthState> {
     state = state.copyWith(phone: phone);
   }
 
-  // --- QR Code Login ---
+  void stopQrPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  // --- 扫码登录 ---
 
   Future<void> startQrLogin() async {
-    state = state.copyWith(status: AuthStatus.loading);
-    _pollTimer?.cancel();
+    state = state.copyWith(
+      status: AuthStatus.loading,
+      clearErrorMessage: true,
+    );
+    stopQrPolling();
 
     final data = await _authService.getQrcode();
+    if (!mounted) return;
     if (data.containsKey('url') && data.containsKey('qrcode_key')) {
       state = state.copyWith(
         status: AuthStatus.waitingScan,
-        qrcodeUrl: data['url'],
+        qrcodeUrl: data['url'] as String,
       );
-      _startPolling(data['qrcode_key']);
+      _startPolling(data['qrcode_key'] as String);
     } else {
       state = state.copyWith(
         status: AuthStatus.error,
-        errorMessage: 'Failed to get QR code',
+        errorMessage: '获取登录二维码失败，请重试',
       );
     }
   }
@@ -131,7 +152,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
   void _startPolling(String qrcodeKey) {
     _pollTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
       final res = await _authService.pollQrcode(qrcodeKey);
-      final int code = res['code'] ?? -1;
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final int code = (res['code'] as num?)?.toInt() ?? -1;
 
       if (code == 86101) {
         state = state.copyWith(status: AuthStatus.waitingScan);
@@ -142,63 +167,74 @@ class AuthNotifier extends StateNotifier<AuthState> {
         state = state.copyWith(status: AuthStatus.qrcodeExpired);
       } else if (code == 0) {
         timer.cancel();
+        await _ref.read(biliClientProvider).getCurrentUser(forceRefresh: true);
+        if (!mounted) return;
         state = state.copyWith(status: AuthStatus.authenticated);
       } else {
         timer.cancel();
         state = state.copyWith(
           status: AuthStatus.error,
-          errorMessage: res['message'] ?? 'Unknown error',
+          errorMessage: res['message']?.toString() ?? '扫码登录失败',
         );
       }
     });
   }
 
-  // --- Cookie Login ---
+  // --- Cookie 登录 ---
 
   Future<void> loginWithCookie({
     required String sessdata,
     required String biliJct,
     required String dedeUserId,
   }) async {
-    state = state.copyWith(status: AuthStatus.loading);
+    state = state.copyWith(
+      status: AuthStatus.loading,
+      clearErrorMessage: true,
+    );
     try {
       final client = _ref.read(biliClientProvider);
-
-      // Construct cookie string
       final cookieString =
           'SESSDATA=$sessdata; bili_jct=$biliJct; DedeUserID=$dedeUserId';
 
-      // Temporary save to test it
       await client.saveCookie(cookieString);
+      final result = await client.checkCookieStatus();
+      if (!mounted) return;
 
-      // Validate by fetching nav info
-      final res = await client.dio.get('/x/web-interface/nav');
-      if (res.data['code'] == 0 && res.data['data']['isLogin'] == true) {
+      if (result == CookieCheckResult.valid) {
         state = state.copyWith(
           status: AuthStatus.authenticated,
-          errorMessage: null,
+          clearErrorMessage: true,
+        );
+      } else if (result == CookieCheckResult.networkError) {
+        state = state.copyWith(
+          status: AuthStatus.error,
+          errorMessage: '网络连接失败，请稍后重试',
         );
       } else {
         await client.clearCookie();
+        if (!mounted) return;
         state = state.copyWith(
           status: AuthStatus.error,
-          errorMessage: 'Invalid Cookie or session expired',
+          errorMessage: 'Cookie 无效或已过期',
         );
       }
     } catch (e) {
+      if (!mounted) return;
       state = state.copyWith(
         status: AuthStatus.error,
-        errorMessage: 'Login error: $e',
+        errorMessage: '登录失败: $e',
       );
     }
   }
 
-  Future<Map<String, dynamic>> _prepareCaptcha() async {
+  // --- 短信登录 ---
+
+  Future<Map<String, dynamic>> prepareCaptchaForUi() async {
     final captchaRes = await _authService.queryCaptcha();
     if (captchaRes['status'] != true) {
       return {
         'status': false,
-        'message': captchaRes['message'] ?? 'Failed to init captcha',
+        'message': captchaRes['message'] ?? '验证码初始化失败',
       };
     }
     return {
@@ -207,54 +243,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
       'gt': captchaRes['data']?['geetest']?['gt'],
       'challenge': captchaRes['data']?['geetest']?['challenge'],
     };
-  }
-
-  Future<void> loginWithPassword({
-    required String phone,
-    required String password,
-    required String captchaToken,
-    required String challenge,
-    required String validate,
-    required String seccode,
-  }) async {
-    state = state.copyWith(
-      status: AuthStatus.loggingIn,
-      clearErrorMessage: true,
-    );
-    final keyRes = await _authService.getWebKey();
-    if (keyRes['status'] != true) {
-      state = state.copyWith(
-        status: AuthStatus.error,
-        errorMessage: keyRes['message'] ?? 'Get web key failed',
-      );
-      return;
-    }
-    final encryptedPassword = _authService.encryptPassword(
-      hash: keyRes['data']?['hash'] ?? '',
-      publicKeyPem: keyRes['data']?['key'] ?? '',
-      password: password,
-    );
-    final loginRes = await _authService.loginByWebPassword(
-      username: phone,
-      encryptedPassword: encryptedPassword,
-      token: captchaToken,
-      challenge: challenge,
-      validate: validate,
-      seccode: seccode,
-    );
-    if (loginRes['status'] == true) {
-      final isValid = await _ref.read(biliClientProvider).checkCookieValid();
-      state = state.copyWith(
-        status: isValid ? AuthStatus.authenticated : AuthStatus.error,
-        errorMessage: isValid ? null : 'Cookie not valid after password login',
-        clearErrorMessage: isValid,
-      );
-      return;
-    }
-    state = state.copyWith(
-      status: AuthStatus.error,
-      errorMessage: loginRes['message'] ?? 'Password login failed',
-    );
   }
 
   Future<void> sendSmsCode({
@@ -275,6 +263,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       validate: validate,
       seccode: seccode,
     );
+    if (!mounted) return;
     if (res['status'] == true) {
       state = state.copyWith(
         status: AuthStatus.unauthenticated,
@@ -283,6 +272,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
       );
       _smsTimer?.cancel();
       _smsTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!mounted) {
+          timer.cancel();
+          return;
+        }
         final next = state.smsCountdown - 1;
         if (next <= 0) {
           timer.cancel();
@@ -295,7 +288,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
     state = state.copyWith(
       status: AuthStatus.error,
-      errorMessage: res['message'] ?? 'Send SMS failed',
+      errorMessage: res['message']?.toString() ?? '发送验证码失败',
     );
   }
 
@@ -304,7 +297,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String code,
   }) async {
     if (state.captchaKey == null || state.captchaKey!.isEmpty) {
-      state = state.copyWith(status: AuthStatus.error, errorMessage: '请先发送验证码');
+      state = state.copyWith(
+        status: AuthStatus.error,
+        errorMessage: '请先发送短信验证码',
+      );
       return;
     }
     state = state.copyWith(
@@ -316,32 +312,38 @@ class AuthNotifier extends StateNotifier<AuthState> {
       code: code,
       captchaKey: state.captchaKey!,
     );
+    if (!mounted) return;
     if (res['status'] == true) {
       final isValid = await _ref.read(biliClientProvider).checkCookieValid();
+      if (!mounted) return;
       state = state.copyWith(
         status: isValid ? AuthStatus.authenticated : AuthStatus.error,
-        errorMessage: isValid ? null : 'Cookie not valid after SMS login',
+        errorMessage: isValid ? null : '登录后 Cookie 校验失败',
         clearErrorMessage: isValid,
       );
       return;
     }
     state = state.copyWith(
       status: AuthStatus.error,
-      errorMessage: res['message'] ?? 'SMS login failed',
+      errorMessage: res['message']?.toString() ?? '短信登录失败',
     );
   }
 
-  Future<Map<String, dynamic>> prepareCaptchaForUi() async {
-    return _prepareCaptcha();
-  }
-
   Future<void> logout() async {
-    _pollTimer?.cancel();
+    stopQrPolling();
     _smsTimer?.cancel();
     await _ref.read(biliClientProvider).clearCookie();
+    await WatchProgressStore.clearAll();
+    ImageCacheManager.instance.clearMemory();
+
+    // 清理业务状态，防止换号后残留上一账号的数据
+    _ref.invalidate(feedProvider);
+    _ref.invalidate(favoriteListProvider);
+    _ref.invalidate(searchProvider);
+
     state = state.copyWith(
       status: AuthStatus.unauthenticated,
-      qrcodeUrl: null,
+      clearQrcodeUrl: true,
       clearCaptchaKey: true,
       smsCountdown: 0,
       clearErrorMessage: true,
@@ -350,7 +352,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   @override
   void dispose() {
-    _pollTimer?.cancel();
+    stopQrPolling();
     _smsTimer?.cancel();
     super.dispose();
   }

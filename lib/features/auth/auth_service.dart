@@ -1,8 +1,7 @@
 import 'dart:async';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:encrypt/encrypt.dart';
-import 'package:pointycastle/asymmetric/api.dart';
 import '../../core/bili_client.dart';
 
 final authServiceProvider = Provider<AuthService>((ref) {
@@ -14,26 +13,11 @@ class AuthService {
 
   AuthService(this._client);
 
-  Map<String, String> _parseCookieMap(String cookie) {
-    final cookieMap = <String, String>{};
-    for (final part in cookie.split(';')) {
-      final trimmed = part.trim();
-      if (trimmed.isEmpty) continue;
-      final idx = trimmed.indexOf('=');
-      if (idx > 0) {
-        cookieMap[trimmed.substring(0, idx).trim()] = trimmed
-            .substring(idx + 1)
-            .trim();
-      }
-    }
-    return cookieMap;
-  }
-
   Future<void> _mergeAndSaveLoginCookies({
     required Map<String, dynamic> loginData,
     List<String>? setCookies,
   }) async {
-    final cookieMap = _parseCookieMap(_client.cookie);
+    final cookieMap = BiliClient.parseCookieMap(_client.cookie);
 
     if (setCookies != null) {
       for (final raw in setCookies) {
@@ -42,7 +26,9 @@ class AuthService {
         if (idx > 0) {
           final key = pair.substring(0, idx).trim();
           final value = pair.substring(idx + 1).trim();
-          cookieMap[key] = value;
+          if (key.isNotEmpty) {
+            cookieMap[key] = value;
+          }
         }
       }
     }
@@ -61,10 +47,7 @@ class AuthService {
     }
 
     if (cookieMap.isNotEmpty) {
-      final cookieString = cookieMap.entries
-          .map((e) => '${e.key}=${e.value}')
-          .join('; ');
-      await _client.saveCookie(cookieString);
+      await _client.saveCookie(BiliClient.serializeCookieMap(cookieMap));
     }
   }
 
@@ -91,7 +74,7 @@ class AuthService {
         };
       }
     } catch (e) {
-      print('Failed to get QR code: $e');
+      debugPrint('[AuthService] Failed to get QR code: $e');
     }
     return {};
   }
@@ -107,83 +90,10 @@ class AuthService {
       }
       return {
         'status': false,
-        'message': res.data['message'] ?? 'Captcha query failed',
+        'message': res.data['message'] ?? '获取验证码参数失败',
       };
     } catch (e) {
-      return {'status': false, 'message': 'Captcha network error: $e'};
-    }
-  }
-
-  Future<Map<String, dynamic>> getWebKey() async {
-    try {
-      final res = await _client.dio.get(
-        'https://passport.bilibili.com/x/passport-login/web/key',
-        queryParameters: {'disable_rcmd': 0},
-      );
-      if (res.data['code'] == 0) {
-        return {'status': true, 'data': res.data['data']};
-      }
-      return {
-        'status': false,
-        'message': res.data['message'] ?? 'Get web key failed',
-      };
-    } catch (e) {
-      return {'status': false, 'message': 'Get key network error: $e'};
-    }
-  }
-
-  String encryptPassword({
-    required String hash,
-    required String publicKeyPem,
-    required String password,
-  }) {
-    final publicKey = RSAKeyParser().parse(publicKeyPem);
-    if (publicKey is! RSAPublicKey) {
-      throw Exception('Invalid RSA public key');
-    }
-    return Encrypter(
-      RSA(publicKey: publicKey),
-    ).encrypt('$hash$password').base64;
-  }
-
-  Future<Map<String, dynamic>> loginByWebPassword({
-    required String username,
-    required String encryptedPassword,
-    required String token,
-    required String challenge,
-    required String validate,
-    required String seccode,
-  }) async {
-    try {
-      final res = await _client.dio.post(
-        'https://passport.bilibili.com/x/passport-login/web/login',
-        data: FormData.fromMap({
-          'username': username,
-          'password': encryptedPassword,
-          'keep': 'true',
-          'token': token,
-          'challenge': challenge,
-          'validate': validate,
-          'seccode': seccode,
-          'source': 'main_web',
-        }),
-        options: Options(contentType: Headers.formUrlEncodedContentType),
-      );
-      if (res.data['code'] == 0) {
-        final data = (res.data['data'] ?? {}) as Map<String, dynamic>;
-        await _mergeAndSaveLoginCookies(
-          loginData: data,
-          setCookies: res.headers['set-cookie'],
-        );
-        await _saveRefreshTokenFromLoginData(data);
-        return {'status': true, 'data': data};
-      }
-      return {
-        'status': false,
-        'message': res.data['message'] ?? 'Password login failed',
-      };
-    } catch (e) {
-      return {'status': false, 'message': 'Password login network error: $e'};
+      return {'status': false, 'message': '验证码网络请求失败: $e'};
     }
   }
 
@@ -214,10 +124,10 @@ class AuthService {
       }
       return {
         'status': false,
-        'message': res.data['message'] ?? 'Send SMS failed',
+        'message': res.data['message'] ?? '发送短信验证码失败',
       };
     } catch (e) {
-      return {'status': false, 'message': 'Send SMS network error: $e'};
+      return {'status': false, 'message': '发送短信网络错误: $e'};
     }
   }
 
@@ -251,10 +161,10 @@ class AuthService {
       }
       return {
         'status': false,
-        'message': res.data['message'] ?? 'SMS login failed',
+        'message': res.data['message'] ?? '短信登录失败',
       };
     } catch (e) {
-      return {'status': false, 'message': 'SMS login network error: $e'};
+      return {'status': false, 'message': '短信登录网络错误: $e'};
     }
   }
 
@@ -265,29 +175,19 @@ class AuthService {
         queryParameters: {'qrcode_key': qrcodeKey},
       );
       if (res.data['code'] == 0) {
-        final data = res.data['data'];
+        final data = res.data['data'] as Map<String, dynamic>;
         if (data['code'] == 0) {
-          // Save cookies from response headers
-          final cookies = res.headers['set-cookie'];
-          if (cookies != null) {
-            final cookieString = cookies
-                .map((c) => c.split(';').first)
-                .join('; ');
-            await _client.saveCookie(cookieString);
-          }
-          // Save refresh_token for cookie auto-refresh
-          final refreshToken = data['refresh_token'];
-          if (refreshToken != null &&
-              refreshToken is String &&
-              refreshToken.isNotEmpty) {
-            await _client.saveRefreshToken(refreshToken);
-          }
+          await _mergeAndSaveLoginCookies(
+            loginData: data,
+            setCookies: res.headers['set-cookie'],
+          );
+          await _saveRefreshTokenFromLoginData(data);
         }
         return data;
       }
     } catch (e) {
-      print('Poll QR code failed: $e');
+      debugPrint('[AuthService] Poll QR code failed: $e');
     }
-    return {'code': -1, 'message': 'Network error'};
+    return {'code': -1, 'message': '网络请求异常'};
   }
 }

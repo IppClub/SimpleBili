@@ -12,6 +12,9 @@ import '../features/player/player_page.dart';
 import '../features/search/search_page.dart';
 import '../features/up/up_space_page.dart';
 
+final RouteObserver<PageRoute<dynamic>> appRouteObserver =
+    RouteObserver<PageRoute<dynamic>>();
+
 class RouterRefreshNotifier extends ChangeNotifier {
   late final StreamSubscription<dynamic> _sub;
 
@@ -68,6 +71,7 @@ final routerProvider = Provider<GoRouter>((ref) {
   return GoRouter(
     initialLocation: '/splash',
     refreshListenable: refreshNotifier,
+    observers: [appRouteObserver],
     routes: [
       GoRoute(
         path: '/splash',

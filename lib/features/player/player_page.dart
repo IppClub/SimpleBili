@@ -9,6 +9,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import '../../core/desktop_window.dart';
 import '../../core/formatters.dart';
+import '../../core/router.dart';
 import '../../core/watch_progress_store.dart';
 import 'player_provider.dart';
 import 'stream_selector.dart';
@@ -27,9 +28,13 @@ class PlayerPage extends ConsumerStatefulWidget {
   ConsumerState<PlayerPage> createState() => _PlayerPageState();
 }
 
-class _PlayerPageState extends ConsumerState<PlayerPage> {
+class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
+  static Player? _activePlayer;
+
   late final Player player;
   late final VideoController controller;
+  PageRoute<dynamic>? _subscribedRoute;
+  bool _isPageVisible = true;
 
   StreamSubscription<PlayerLog>? _logSub;
   StreamSubscription<String>? _errorSub;
@@ -116,7 +121,41 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is PageRoute<dynamic> && route != _subscribedRoute) {
+      if (_subscribedRoute != null) {
+        appRouteObserver.unsubscribe(this);
+      }
+      _subscribedRoute = route;
+      appRouteObserver.subscribe(this, route);
+    }
+  }
+
+  @override
+  void didPushNext() {
+    // 离开当前视频页（例如跳往 UP 主主页或新视频页）时立即暂停播放并取消尚未完成的加载
+    _isPageVisible = false;
+    _openGeneration++;
+    player.pause();
+    _saveAndReportProgress(reportRemote: true);
+  }
+
+  @override
+  void didPopNext() {
+    _isPageVisible = true;
+  }
+
+  @override
   void dispose() {
+    if (_subscribedRoute != null) {
+      appRouteObserver.unsubscribe(this);
+      _subscribedRoute = null;
+    }
+    if (_activePlayer == player) {
+      _activePlayer = null;
+    }
     _progressTimer?.cancel();
     _fullscreenHideTimer?.cancel();
     _saveAndReportProgress(reportRemote: true);
@@ -242,10 +281,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       }
     }
 
+    if (!_isPageVisible) return;
+
     final int myGen = ++_openGeneration;
     _currentUrl = videoUrl;
     _currentQuality = currentQn;
     _currentCodecPref = codecPref;
+
+    // 全局唯一活跃播放器互斥，防止任何路径下出现双视频重音
+    if (_activePlayer != null && _activePlayer != player) {
+      await _activePlayer!.pause();
+    }
+    _activePlayer = player;
 
     final headers = {
       'User-Agent':
@@ -324,6 +371,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     if (player.state.playing) {
       player.pause();
     } else {
+      if (_activePlayer != null && _activePlayer != player) {
+        _activePlayer!.pause();
+      }
+      _activePlayer = player;
       player.play();
     }
   }
@@ -1028,7 +1079,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                             _toast('操作失败: $e');
                           }
                         },
-                        onAuthorTap: (mid) => context.push('/up/$mid'),
+                        onAuthorTap: (mid) {
+                          _isPageVisible = false;
+                          _openGeneration++;
+                          player.pause();
+                          _saveAndReportProgress(reportRemote: true);
+                          context.push('/up/$mid');
+                        },
                         onExpandComments: () => notifier.loadComments(),
                       ),
                     ),

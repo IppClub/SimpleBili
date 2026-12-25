@@ -1,28 +1,32 @@
 import 'dart:collection';
-import 'dart:typed_data';
-import 'package:flutter/material.dart';
+import 'dart:convert';
+import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import '../core/formatters.dart';
 
-/// 基于 LRU 的内存图片缓存管理器
-/// 自动驱逐最久未使用的图片，确保不超过内存上限
+/// 二级（内存 LRU + 磁盘持久化）网络图片缓存管理器
 class ImageCacheManager {
   static final ImageCacheManager _instance = ImageCacheManager._();
   static ImageCacheManager get instance => _instance;
 
   ImageCacheManager._();
 
-  /// 最大缓存字节数（默认 50MB）
-  int maxCacheBytes = 50 * 1024 * 1024;
+  /// 内存缓存上限（默认 25MB，配合 Flutter 自身解码缓存避免双份暴涨）
+  int maxMemoryBytes = 25 * 1024 * 1024;
 
-  /// 当前缓存占用字节
+  /// 磁盘缓存上限（默认 150MB）
+  int maxDiskBytes = 150 * 1024 * 1024;
+
   int _currentBytes = 0;
   int get currentBytes => _currentBytes;
 
-  /// LRU 缓存：key=url, value=图片字节
   final LinkedHashMap<String, Uint8List> _cache = LinkedHashMap();
-
-  /// 正在加载中的请求，防止重复请求
   final Map<String, Future<Uint8List?>> _pending = {};
+  Directory? _diskDir;
+  bool _diskCleanupScheduled = false;
 
   static final Dio _dio = Dio(
     BaseOptions(
@@ -31,34 +35,64 @@ class ImageCacheManager {
       headers: {
         'Referer': 'https://www.bilibili.com',
         'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
       },
       responseType: ResponseType.bytes,
     ),
   );
 
-  /// 获取缓存图片，命中时提升到最新
+  Future<Directory?> _getDiskDir() async {
+    if (kIsWeb) return null;
+    if (_diskDir != null) return _diskDir;
+    try {
+      String basePath;
+      if (Platform.isWindows) {
+        final localAppData = Platform.environment['LOCALAPPDATA'];
+        basePath = (localAppData != null && localAppData.isNotEmpty)
+            ? '$localAppData\\SimpleBili\\image_cache'
+            : '${Directory.systemTemp.path}\\SimpleBili\\image_cache';
+      } else {
+        basePath = '${Directory.systemTemp.path}/simple_bili_image_cache';
+      }
+      final dir = Directory(basePath);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      _diskDir = dir;
+      if (!_diskCleanupScheduled) {
+        _diskCleanupScheduled = true;
+        Future<void>.delayed(const Duration(seconds: 15), _trimDiskCache);
+      }
+      return _diskDir;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String _cacheFileName(String url) {
+    return md5.convert(utf8.encode(url)).toString();
+  }
+
   Uint8List? get(String url) {
     final data = _cache.remove(url);
     if (data != null) {
-      _cache[url] = data; // 移到末尾（最近使用）
+      _cache[url] = data;
     }
     return data;
   }
 
-  /// 放入缓存，超出上限时驱逐最旧条目
   void put(String url, Uint8List data) {
-    // 如果已存在，先移除旧的
     final old = _cache.remove(url);
     if (old != null) {
       _currentBytes -= old.length;
     }
 
+    if (data.length > maxMemoryBytes) return;
+
     _cache[url] = data;
     _currentBytes += data.length;
 
-    // 驱逐最久未使用的条目直到低于上限
-    while (_currentBytes > maxCacheBytes && _cache.isNotEmpty) {
+    while (_currentBytes > maxMemoryBytes && _cache.isNotEmpty) {
       final firstKey = _cache.keys.first;
       final removed = _cache.remove(firstKey);
       if (removed != null) {
@@ -67,7 +101,6 @@ class ImageCacheManager {
     }
   }
 
-  /// 移除指定 url 的缓存
   void remove(String url) {
     final data = _cache.remove(url);
     if (data != null) {
@@ -75,58 +108,125 @@ class ImageCacheManager {
     }
   }
 
-  /// 清空全部缓存
-  void clear() {
+  void clearMemory() {
     _cache.clear();
     _currentBytes = 0;
     _pending.clear();
   }
 
-  /// 缓存条目数
+  void clear() => clearMemory();
+
+  Future<int> getDiskCacheBytes() async {
+    final dir = await _getDiskDir();
+    if (dir == null) return 0;
+    int total = 0;
+    try {
+      await for (final entity in dir.list()) {
+        if (entity is File) {
+          total += (await entity.stat()).size;
+        }
+      }
+    } catch (_) {}
+    return total;
+  }
+
+  Future<void> clearAllCache() async {
+    clearMemory();
+    final dir = await _getDiskDir();
+    if (dir == null) return;
+    try {
+      await for (final entity in dir.list()) {
+        if (entity is File) {
+          await entity.delete().catchError((_) => entity);
+        }
+      }
+    } catch (_) {}
+  }
+
   int get length => _cache.length;
 
-  /// 异步获取图片，优先走缓存
   Future<Uint8List?> fetch(String url) async {
-    // 1. 内存命中
     final cached = get(url);
     if (cached != null) return cached;
 
-    // 2. 合并重复请求
     if (_pending.containsKey(url)) {
       return _pending[url];
     }
 
-    // 3. 发起网络请求
-    final future = _download(url);
+    final future = _fetchFromDiskOrNetwork(url);
     _pending[url] = future;
     try {
-      final result = await future;
-      return result;
+      return await future;
     } finally {
       _pending.remove(url);
     }
   }
 
-  Future<Uint8List?> _download(String url) async {
+  Future<Uint8List?> _fetchFromDiskOrNetwork(String url) async {
+    // 1. 尝试磁盘缓存
+    final dir = await _getDiskDir();
+    File? diskFile;
+    if (dir != null) {
+      diskFile = File('${dir.path}${Platform.pathSeparator}${_cacheFileName(url)}');
+      try {
+        if (await diskFile.exists()) {
+          final bytes = await diskFile.readAsBytes();
+          if (bytes.isNotEmpty) {
+            put(url, bytes);
+            return bytes;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2. 发起网络下载
     try {
       final response = await _dio.get<List<int>>(url);
-      if (response.data != null) {
+      if (response.data != null && response.data!.isNotEmpty) {
         final bytes = Uint8List.fromList(response.data!);
         put(url, bytes);
+        if (diskFile != null) {
+          diskFile.writeAsBytes(bytes, flush: false).catchError((_) => diskFile!);
+        }
         return bytes;
       }
-    } catch (_) {
-      // 网络错误，返回 null
-    }
+    } catch (_) {}
     return null;
+  }
+
+  Future<void> _trimDiskCache() async {
+    final dir = _diskDir;
+    if (dir == null) return;
+    try {
+      final entries = <MapEntry<File, FileStat>>[];
+      int totalBytes = 0;
+      await for (final entity in dir.list()) {
+        if (entity is File) {
+          final stat = await entity.stat();
+          totalBytes += stat.size;
+          entries.add(MapEntry(entity, stat));
+        }
+      }
+      if (totalBytes <= maxDiskBytes) return;
+      entries.sort((a, b) => a.value.modified.compareTo(b.value.modified));
+      for (final entry in entries) {
+        if (totalBytes <= (maxDiskBytes * 0.8).toInt()) break;
+        try {
+          await entry.key.delete();
+          totalBytes -= entry.value.size;
+        } catch (_) {}
+      }
+    } catch (_) {}
   }
 }
 
-/// 带内存缓存的网络图片 Widget
+/// 带二级缓存、B 站 CDN 自动缩略图与滚动防错位的网络图片组件
 class CachedImage extends StatefulWidget {
   final String url;
   final double? width;
   final double? height;
+  final int? thumbWidth;
+  final int? thumbHeight;
   final BoxFit fit;
   final Widget Function(BuildContext context)? errorBuilder;
 
@@ -135,6 +235,8 @@ class CachedImage extends StatefulWidget {
     required this.url,
     this.width,
     this.height,
+    this.thumbWidth,
+    this.thumbHeight,
     this.fit = BoxFit.cover,
     this.errorBuilder,
   });
@@ -147,32 +249,43 @@ class _CachedImageState extends State<CachedImage> {
   Uint8List? _data;
   bool _hasError = false;
   bool _loading = true;
+  late String _resolvedUrl;
 
   @override
   void initState() {
     super.initState();
+    _resolvedUrl = _computeUrl();
     _load();
   }
 
   @override
   void didUpdateWidget(CachedImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) {
+    final nextUrl = _computeUrl();
+    if (nextUrl != _resolvedUrl) {
+      _resolvedUrl = nextUrl;
       _load();
     }
   }
 
+  String _computeUrl() {
+    return Formatters.normalizeBiliImageUrl(
+      widget.url,
+      width: widget.thumbWidth,
+      height: widget.thumbHeight,
+    );
+  }
+
   void _load() {
-    if (widget.url.isEmpty) {
-      setState(() {
-        _hasError = true;
-        _loading = false;
-      });
+    final targetUrl = _resolvedUrl;
+    if (targetUrl.isEmpty) {
+      _data = null;
+      _hasError = true;
+      _loading = false;
       return;
     }
 
-    // 同步检查缓存
-    final cached = ImageCacheManager.instance.get(widget.url);
+    final cached = ImageCacheManager.instance.get(targetUrl);
     if (cached != null) {
       _data = cached;
       _hasError = false;
@@ -180,11 +293,13 @@ class _CachedImageState extends State<CachedImage> {
       return;
     }
 
+    _data = null;
     _loading = true;
     _hasError = false;
 
-    ImageCacheManager.instance.fetch(widget.url).then((bytes) {
-      if (!mounted) return;
+    ImageCacheManager.instance.fetch(targetUrl).then((bytes) {
+      // 防止列表快速滚动复用 State 时旧请求覆盖新图
+      if (!mounted || targetUrl != _resolvedUrl) return;
       setState(() {
         _data = bytes;
         _hasError = bytes == null;
@@ -213,10 +328,16 @@ class _CachedImageState extends State<CachedImage> {
           );
     }
 
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    final int? decodeWidth = widget.width != null
+        ? (widget.width! * dpr).round()
+        : widget.thumbWidth;
+
     return Image.memory(
       _data!,
       width: widget.width,
       height: widget.height,
+      cacheWidth: decodeWidth,
       fit: widget.fit,
       gaplessPlayback: true,
     );

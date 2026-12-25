@@ -9,6 +9,8 @@ class VideoCard extends StatelessWidget {
   final String duration;
   final String? date;
   final VoidCallback onTap;
+  final VoidCallback? onAuthorTap;
+  final Widget? trailingAction;
 
   const VideoCard({
     super.key,
@@ -19,6 +21,8 @@ class VideoCard extends StatelessWidget {
     required this.duration,
     this.date,
     required this.onTap,
+    this.onAuthorTap,
+    this.trailingAction,
   });
 
   @override
@@ -29,7 +33,6 @@ class VideoCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Thumbnail with Overlays
           AspectRatio(
             aspectRatio: 16 / 9,
             child: ClipRRect(
@@ -39,6 +42,8 @@ class VideoCard extends StatelessWidget {
                 children: [
                   CachedImage(
                     url: cover,
+                    thumbWidth: 480,
+                    thumbHeight: 270,
                     fit: BoxFit.cover,
                     errorBuilder: (context) => Container(
                       color: Colors.grey[900],
@@ -48,7 +53,6 @@ class VideoCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  // Bottom Gradient & Stats
                   Positioned(
                     left: 0,
                     right: 0,
@@ -61,7 +65,7 @@ class VideoCard extends StatelessWidget {
                           end: Alignment.bottomCenter,
                           colors: [
                             Colors.transparent,
-                            Colors.black.withOpacity(0.7),
+                            Colors.black.withValues(alpha: 0.72),
                           ],
                         ),
                       ),
@@ -73,14 +77,18 @@ class VideoCard extends StatelessWidget {
                             color: Colors.white,
                           ),
                           const SizedBox(width: 4),
-                          Text(
-                            viewCount,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
+                          Flexible(
+                            child: Text(
+                              viewCount,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                              ),
                             ),
                           ),
-                          const Spacer(),
+                          const SizedBox(width: 8),
                           Text(
                             duration,
                             style: const TextStyle(
@@ -92,12 +100,13 @@ class VideoCard extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (trailingAction != null)
+                    Positioned(top: 4, right: 4, child: trailingAction!),
                 ],
               ),
             ),
           ),
           const SizedBox(height: 8),
-          // Title
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Text(
@@ -113,23 +122,34 @@ class VideoCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 4),
-          // Author & Date
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Row(
               children: [
-                const Icon(
-                  Icons.account_box_outlined,
-                  size: 12,
-                  color: Colors.white38,
-                ),
-                const SizedBox(width: 4),
                 Expanded(
-                  child: Text(
-                    author,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11, color: Colors.white38),
+                  child: GestureDetector(
+                    onTap: onAuthorTap,
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.account_box_outlined,
+                          size: 12,
+                          color: Colors.white38,
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            author,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Colors.white38,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 if (date != null) ...[

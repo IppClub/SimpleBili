@@ -12,11 +12,14 @@ class DynamicCard extends StatelessWidget {
   final String danmakuCount;
   final String duration;
   final String likeCount;
+  final bool isLiked;
   final String commentCount;
   final String forwardCount;
   final String shareUrl;
   final VoidCallback onAuthorTap;
   final VoidCallback onTap;
+  final VoidCallback? onLikeTap;
+  final VoidCallback? onAddToView;
 
   const DynamicCard({
     super.key,
@@ -29,17 +32,20 @@ class DynamicCard extends StatelessWidget {
     required this.danmakuCount,
     required this.duration,
     required this.likeCount,
+    this.isLiked = false,
     required this.commentCount,
     required this.forwardCount,
     required this.shareUrl,
     required this.onAuthorTap,
     required this.onTap,
+    this.onLikeTap,
+    this.onAddToView,
   });
 
   @override
   Widget build(BuildContext context) {
     return Card(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
@@ -48,51 +54,78 @@ class DynamicCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Author Profile Row
-              GestureDetector(
-                onTap: onAuthorTap,
-                child: Row(
-                  children: [
-                    ClipOval(
-                      child: CachedImage(
-                        url: authorFace,
-                        width: 40,
-                        height: 40,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_) => CircleAvatar(
-                          radius: 20,
-                          backgroundColor: Colors.grey[800],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+              // UP 主信息行
+              Row(
+                children: [
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: onAuthorTap,
+                      child: Row(
                         children: [
-                          Text(
-                            authorName,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15,
+                          ClipOval(
+                            child: CachedImage(
+                              url: authorFace,
+                              width: 40,
+                              height: 40,
+                              thumbWidth: 96,
+                              thumbHeight: 96,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_) => CircleAvatar(
+                                radius: 20,
+                                backgroundColor: Colors.grey[800],
+                                child: const Icon(
+                                  Icons.person,
+                                  size: 20,
+                                  color: Colors.white54,
+                                ),
+                              ),
                             ),
                           ),
-                          Text(
-                            "$publishTime · Posted a video",
-                            style: TextStyle(
-                              color: Colors.white.withOpacity(0.5),
-                              fontSize: 12,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  authorName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                                Text(
+                                  publishTime.isNotEmpty
+                                      ? '$publishTime · 投稿了视频'
+                                      : '投稿了视频',
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.5),
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
                     ),
-                    Icon(Icons.more_vert, color: Colors.white.withOpacity(0.5)),
-                  ],
-                ),
+                  ),
+                  if (onAddToView != null)
+                    IconButton(
+                      icon: Icon(
+                        Icons.watch_later_outlined,
+                        size: 20,
+                        color: Colors.white.withValues(alpha: 0.6),
+                      ),
+                      tooltip: '加入稍后再看',
+                      onPressed: onAddToView,
+                    ),
+                ],
               ),
-              const SizedBox(height: 16),
-              // Video Content Row
+              const SizedBox(height: 14),
+              // 视频内容区
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -102,36 +135,39 @@ class DynamicCard extends StatelessWidget {
                       children: [
                         CachedImage(
                           url: cover,
-                          width: 160,
-                          height: 90,
+                          width: 168,
+                          height: 94,
+                          thumbWidth: 360,
+                          thumbHeight: 202,
                           fit: BoxFit.cover,
                           errorBuilder: (context) => Container(
-                            width: 160,
-                            height: 90,
+                            width: 168,
+                            height: 94,
                             color: Colors.grey[900],
                           ),
                         ),
-                        Positioned(
-                          bottom: 4,
-                          right: 4,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacity(0.7),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text(
-                              duration,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
+                        if (duration.isNotEmpty)
+                          Positioned(
+                            bottom: 4,
+                            right: 4,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.72),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                duration,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                ),
                               ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                   ),
@@ -169,22 +205,23 @@ class DynamicCard extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               const Divider(height: 1, color: Colors.white10),
-              const SizedBox(height: 12),
-              // Interaction Footer
+              const SizedBox(height: 8),
+              // 底部互动栏
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
                   _buildFooterAction(
                     context,
                     Icons.share_outlined,
-                    forwardCount == "0" ? "Share" : forwardCount,
+                    forwardCount == '0' ? '分享' : forwardCount,
                     onTap: () {
                       Clipboard.setData(ClipboardData(text: shareUrl));
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('Link copied to clipboard'),
+                          content: Text('链接已复制到剪贴板'),
+                          duration: Duration(seconds: 2),
                         ),
                       );
                     },
@@ -196,8 +233,10 @@ class DynamicCard extends StatelessWidget {
                   ),
                   _buildFooterAction(
                     context,
-                    Icons.thumb_up_outlined,
+                    isLiked ? Icons.thumb_up : Icons.thumb_up_outlined,
                     likeCount,
+                    color: isLiked ? const Color(0xFFFB7299) : null,
+                    onTap: onLikeTap,
                   ),
                 ],
               ),
@@ -211,11 +250,14 @@ class DynamicCard extends StatelessWidget {
   Widget _buildStatIcon(IconData icon, String label) {
     return Row(
       children: [
-        Icon(icon, size: 14, color: Colors.white.withOpacity(0.4)),
+        Icon(icon, size: 14, color: Colors.white.withValues(alpha: 0.45)),
         const SizedBox(width: 4),
         Text(
           label,
-          style: TextStyle(color: Colors.white.withOpacity(0.4), fontSize: 12),
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: 0.45),
+            fontSize: 12,
+          ),
         ),
       ],
     );
@@ -235,13 +277,18 @@ class DynamicCard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         child: Row(
           children: [
-            Icon(icon, size: 18, color: color ?? Colors.white.withOpacity(0.6)),
+            Icon(
+              icon,
+              size: 18,
+              color: color ?? Colors.white.withValues(alpha: 0.6),
+            ),
             const SizedBox(width: 6),
             Text(
               label,
               style: TextStyle(
-                color: color ?? Colors.white.withOpacity(0.6),
+                color: color ?? Colors.white.withValues(alpha: 0.6),
                 fontSize: 13,
+                fontWeight: color != null ? FontWeight.w600 : FontWeight.normal,
               ),
             ),
           ],

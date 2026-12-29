@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models.dart';
@@ -143,20 +144,14 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
       }
       final aid = (info['aid'] as num?)?.toInt();
 
-      final results = await Future.wait([
-        _service.getPlayUrl(_bvid, targetCid, qn: 127),
-        _service.hasLiked(_bvid),
-        _service.hasCoined(_bvid),
-        aid != null ? _service.hasFavoured(aid) : Future.value(false),
-        _service.getSubtitleTracks(_bvid, targetCid),
-      ]);
-      if (!mounted) return;
+      // 先展示视频标题/简介/选集，不等待 playurl
+      state = state.copyWith(videoInfo: info, currentCid: targetCid);
 
-      final playInfo = results[0] as Map<String, dynamic>;
-      final isLiked = results[1] as bool;
-      final isCoined = results[2] as bool;
-      final isFavoured = results[3] as bool;
-      final subtitleTracks = results[4] as List<SubtitleTrack>;
+      // 关键路径仅拉取 playurl，让播放器第一时间开播；点赞/投币/收藏态和字幕并行后台补齐
+      unawaited(_loadSecondaryMetadata(targetCid: targetCid, aid: aid));
+
+      final playInfo = await _service.getPlayUrl(_bvid, targetCid, qn: 127);
+      if (!mounted) return;
 
       final qualities = StreamSelector.extractQualitiesWithMeta(
         playInfo,
@@ -175,10 +170,6 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
         availableQualities: qualities.isNotEmpty ? qualities : null,
         currentCid: targetCid,
         currentQuality: bestQn,
-        isLiked: isLiked,
-        isCoined: isCoined,
-        isFavoured: isFavoured,
-        subtitleTracks: subtitleTracks,
         clearActiveSubtitle: true,
         subtitleCues: const [],
       );
@@ -188,23 +179,44 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
     }
   }
 
+  Future<void> _loadSecondaryMetadata({
+    required int targetCid,
+    required int? aid,
+  }) async {
+    try {
+      final results = await Future.wait([
+        _service.hasLiked(_bvid),
+        _service.hasCoined(_bvid),
+        aid != null ? _service.hasFavoured(aid) : Future.value(false),
+        _service.getSubtitleTracks(_bvid, targetCid),
+      ]);
+      if (!mounted || state.currentCid != targetCid) return;
+      state = state.copyWith(
+        isLiked: results[0] as bool,
+        isCoined: results[1] as bool,
+        isFavoured: results[2] as bool,
+        subtitleTracks: results[3] as List<SubtitleTrack>,
+      );
+    } catch (_) {}
+  }
+
   Future<void> switchPage(int cid) async {
     if (state.currentCid == cid || !mounted) return;
     state = state.copyWith(
       isLoading: true,
       clearError: true,
+      currentCid: cid,
       clearActiveSubtitle: true,
       subtitleCues: const [],
+      subtitleTracks: const [],
     );
+
+    unawaited(_loadSubtitlesOnly(cid));
+
     try {
-      final results = await Future.wait([
-        _service.getPlayUrl(_bvid, cid, qn: 127),
-        _service.getSubtitleTracks(_bvid, cid),
-      ]);
+      final playInfo = await _service.getPlayUrl(_bvid, cid, qn: 127);
       if (!mounted) return;
 
-      final playInfo = results[0] as Map<String, dynamic>;
-      final subtitleTracks = results[1] as List<SubtitleTrack>;
       final qualities = StreamSelector.extractQualitiesWithMeta(
         playInfo,
         isMobile: _isMobile,
@@ -225,12 +237,19 @@ class PlayerNotifier extends StateNotifier<VideoPlayerState> {
         currentCid: cid,
         currentQuality: nextQn,
         availableQualities: qualities.isNotEmpty ? qualities : null,
-        subtitleTracks: subtitleTracks,
       );
     } catch (e) {
       if (!mounted) return;
       state = state.copyWith(isLoading: false, error: e.toString());
     }
+  }
+
+  Future<void> _loadSubtitlesOnly(int cid) async {
+    try {
+      final tracks = await _service.getSubtitleTracks(_bvid, cid);
+      if (!mounted || state.currentCid != cid) return;
+      state = state.copyWith(subtitleTracks: tracks);
+    } catch (_) {}
   }
 
   Future<bool> switchToNextPage() async {

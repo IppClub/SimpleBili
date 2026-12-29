@@ -63,6 +63,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
   @override
   void initState() {
     super.initState();
+    // 延迟按需加载 libmpv，避免冷启动首屏阻塞
+    MediaKit.ensureInitialized();
     player = Player(
       configuration: const PlayerConfiguration(
         bufferSize: 32 * 1024 * 1024,
@@ -72,6 +74,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
 
     if (player.platform is NativePlayer) {
       final nativePlayer = player.platform as NativePlayer;
+      // B 站视频 CDN 直连（忽略环境变量代理）+ 自动重连，显著加快起播速度
+      nativePlayer.setProperty('http-proxy', '');
+      nativePlayer.setProperty(
+        'demuxer-lavf-o',
+        'reconnect=1,reconnect_streamed=1,reconnect_delay_max=3',
+      );
+      nativePlayer.setProperty('network-timeout', '15');
+      unawaited(_applyMpvHeaders(nativePlayer));
+
       if (_isMobile) {
         nativePlayer.setProperty('demuxer-max-bytes', '32MiB');
         nativePlayer.setProperty('demuxer-max-back-bytes', '16MiB');
@@ -88,6 +99,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
         nativePlayer.setProperty('demuxer-max-bytes', '64MiB');
         nativePlayer.setProperty('demuxer-max-back-bytes', '32MiB');
         nativePlayer.setProperty('cache-secs', '30');
+        nativePlayer.setProperty('demuxer-readahead-secs', '5');
         nativePlayer.setProperty('hwdec', 'auto-safe');
         nativePlayer.setProperty('scale', 'spline36');
         nativePlayer.setProperty('cscale', 'spline36');
@@ -265,20 +277,19 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
       return;
     }
 
-    Duration? resumePosition;
+    Future<Duration?> resumeFuture;
     if (preservePosition && !cidChanged) {
       final pos = player.state.position;
-      if (pos > const Duration(seconds: 1)) {
-        resumePosition = pos;
-      }
+      resumeFuture = Future.value(
+        pos > const Duration(seconds: 1) ? pos : null,
+      );
     } else if (currentCid != null) {
-      final savedSec = await WatchProgressStore.getProgressSeconds(
+      resumeFuture = WatchProgressStore.getProgressSeconds(
         widget.bvid,
         currentCid,
-      );
-      if (savedSec != null && savedSec > 3) {
-        resumePosition = Duration(seconds: savedSec);
-      }
+      ).then((sec) => (sec != null && sec > 3) ? Duration(seconds: sec) : null);
+    } else {
+      resumeFuture = Future.value(null);
     }
 
     if (!_isPageVisible) return;
@@ -308,17 +319,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
 
     if (player.platform is NativePlayer) {
       final nativePlayer = player.platform as NativePlayer;
-      await _applyMpvHeaders(nativePlayer);
       await nativePlayer.setProperty(
         'audio-files',
         _isMobile ? '' : (audioUrl ?? ''),
       );
     }
 
-    if (!mounted || myGen != _openGeneration) return;
+    if (!mounted || myGen != _openGeneration || !_isPageVisible) return;
     await player.open(Media(videoUrl, httpHeaders: headers));
 
-    if (!mounted || myGen != _openGeneration) return;
+    if (!mounted || myGen != _openGeneration || !_isPageVisible) return;
+    final resumePosition = await resumeFuture;
+    if (!mounted || myGen != _openGeneration || !_isPageVisible) return;
 
     if (_isMobile && audioUrl != null && player.platform is NativePlayer) {
       final nativePlayer = player.platform as NativePlayer;

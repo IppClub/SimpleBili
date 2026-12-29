@@ -65,7 +65,9 @@ JNrRuoEUXpabUzGB8QIDAQAB
       InterceptorsWrapper(
         onRequest: (options, handler) async {
           if (options.extra['_perf_id'] == null) {
-            options.extra['_perf_id'] = PerfDiagnostics.instance.startRequest();
+            options.extra['_perf_id'] = PerfDiagnostics.instance.startRequest(
+              options.path,
+            );
           }
           if (!_isInitialized) {
             await init();

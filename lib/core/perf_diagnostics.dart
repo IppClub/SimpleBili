@@ -4,6 +4,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class InFlightRequest {
+  final String path;
+  final DateTime startedAt;
+
+  const InFlightRequest({required this.path, required this.startedAt});
+}
+
 class NetworkRequestRecord {
   final String path;
   final int durationMs;
@@ -54,19 +61,20 @@ class PerfDiagnostics extends ChangeNotifier {
 
   // 网络指标
   final ListQueue<NetworkRequestRecord> _records = ListQueue<NetworkRequestRecord>();
-  final Map<int, DateTime> _inFlight = {};
+  final Map<int, InFlightRequest> _inFlight = {};
   Timer? _inFlightTicker;
 
   List<NetworkRequestRecord> get recentRequests =>
       _records.toList().reversed.toList();
+  List<InFlightRequest> get inFlightRequests => _inFlight.values.toList();
   int get inFlightCount => _inFlight.length;
 
   int get longestInFlightMs {
     if (_inFlight.isEmpty) return 0;
     final now = DateTime.now();
     int maxMs = 0;
-    for (final start in _inFlight.values) {
-      final diff = now.difference(start).inMilliseconds;
+    for (final entry in _inFlight.values) {
+      final diff = now.difference(entry.startedAt).inMilliseconds;
       if (diff > maxMs) maxMs = diff;
     }
     return maxMs;
@@ -151,9 +159,12 @@ class PerfDiagnostics extends ChangeNotifier {
     }
   }
 
-  int startRequest() {
+  int startRequest([String path = '']) {
     final id = DateTime.now().microsecondsSinceEpoch ^ _inFlight.length;
-    _inFlight[id] = DateTime.now();
+    _inFlight[id] = InFlightRequest(
+      path: _shortenPath(path),
+      startedAt: DateTime.now(),
+    );
     _ensureTickerState();
     if (_enabled) notifyListeners();
     return id;
@@ -167,9 +178,9 @@ class PerfDiagnostics extends ChangeNotifier {
     int retries = 0,
     String? errorSummary,
   }) {
-    final start = requestId != null ? _inFlight.remove(requestId) : null;
-    final durationMs = start != null
-        ? DateTime.now().difference(start).inMilliseconds
+    final entry = requestId != null ? _inFlight.remove(requestId) : null;
+    final durationMs = entry != null
+        ? DateTime.now().difference(entry.startedAt).inMilliseconds
         : 0;
 
     _records.addLast(

@@ -89,6 +89,48 @@ class DynamicVideoItem {
     );
   }
 
+  Map<String, dynamic> toCacheJson() {
+    return {
+      'dynamicId': dynamicId,
+      'bvid': bvid,
+      'aid': aid,
+      'title': title,
+      'cover': cover,
+      'authorName': authorName,
+      'authorFace': authorFace,
+      'authorMid': authorMid,
+      'publishTime': publishTime,
+      'viewCount': viewCount,
+      'danmakuCount': danmakuCount,
+      'duration': duration,
+      'likeCountNum': likeCountNum,
+      'isLiked': isLiked,
+      'commentCount': commentCount,
+      'forwardCount': forwardCount,
+    };
+  }
+
+  factory DynamicVideoItem.fromCacheJson(Map<String, dynamic> json) {
+    return DynamicVideoItem(
+      dynamicId: json['dynamicId']?.toString() ?? '',
+      bvid: json['bvid']?.toString() ?? '',
+      aid: (json['aid'] as num?)?.toInt(),
+      title: json['title']?.toString() ?? '无标题',
+      cover: json['cover']?.toString() ?? '',
+      authorName: json['authorName']?.toString() ?? '未知 UP 主',
+      authorFace: json['authorFace']?.toString() ?? '',
+      authorMid: json['authorMid']?.toString() ?? '',
+      publishTime: json['publishTime']?.toString() ?? '',
+      viewCount: json['viewCount']?.toString() ?? '0',
+      danmakuCount: json['danmakuCount']?.toString() ?? '0',
+      duration: json['duration']?.toString() ?? '',
+      likeCountNum: (json['likeCountNum'] as num?)?.toInt() ?? 0,
+      isLiked: json['isLiked'] == true,
+      commentCount: json['commentCount']?.toString() ?? '0',
+      forwardCount: json['forwardCount']?.toString() ?? '0',
+    );
+  }
+
   factory DynamicVideoItem.fromJson(Map<String, dynamic> item) {
     final modules = item['modules'] as Map<String, dynamic>? ?? const {};
     final moduleDynamic =
@@ -160,6 +202,10 @@ class FollowGroup {
     required this.name,
     required this.count,
   });
+
+  Map<String, dynamic> toCacheJson() {
+    return {'tagid': tagId, 'name': name, 'count': count};
+  }
 
   factory FollowGroup.fromJson(Map<String, dynamic> json) {
     return FollowGroup(

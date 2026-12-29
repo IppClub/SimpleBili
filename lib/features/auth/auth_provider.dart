@@ -4,6 +4,7 @@ import '../../core/bili_client.dart';
 import '../../core/watch_progress_store.dart';
 import '../../shared/image_cache_manager.dart';
 import '../favorite/favorite_provider.dart';
+import '../feed/feed_cache.dart';
 import '../feed/feed_provider.dart';
 import '../search/search_provider.dart';
 import 'auth_service.dart';
@@ -82,24 +83,27 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<void> _checkInitialLoginState() async {
     final client = _ref.read(biliClientProvider);
     await client.init();
+    if (!mounted) return;
 
-    if (client.cookie.isEmpty) {
+    final hasSession =
+        client.cookie.isNotEmpty && client.getCookieValue('SESSDATA') != null;
+    if (!hasSession) {
       state = state.copyWith(status: AuthStatus.unauthenticated);
       return;
     }
 
+    // 乐观放行：本地有有效凭证时立刻进入首页，不再阻塞在启动页等待 /nav 网络返回
+    state = state.copyWith(status: AuthStatus.authenticated);
+
+    // 后台异步校验登录态（同时顺便预热用户信息与 WBI 密钥），仅在明确失效时登出
+    unawaited(_verifyCookieInBackground(client));
+  }
+
+  Future<void> _verifyCookieInBackground(BiliClient client) async {
     final result = await client.checkCookieStatus();
     if (!mounted) return;
-    switch (result) {
-      case CookieCheckResult.valid:
-        state = state.copyWith(status: AuthStatus.authenticated);
-      case CookieCheckResult.networkError:
-        // 启动时断网或临时网络波动：保留本地 Cookie 进入主界面，由页面自行重试
-        state = state.copyWith(status: AuthStatus.authenticated);
-      case CookieCheckResult.invalid:
-        await client.clearCookie();
-        if (!mounted) return;
-        state = state.copyWith(status: AuthStatus.unauthenticated);
+    if (result == CookieCheckResult.invalid) {
+      await logout();
     }
   }
 
@@ -334,6 +338,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     _smsTimer?.cancel();
     await _ref.read(biliClientProvider).clearCookie();
     await WatchProgressStore.clearAll();
+    await FeedCache.clear();
     ImageCacheManager.instance.clearMemory();
 
     // 清理业务状态，防止换号后残留上一账号的数据

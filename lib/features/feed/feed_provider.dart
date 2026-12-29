@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models.dart';
+import 'feed_cache.dart';
 import 'feed_service.dart';
 
 class FeedState {
@@ -72,34 +74,53 @@ class FeedNotifier extends StateNotifier<FeedState> {
   final Set<String> _likingIds = {};
 
   FeedNotifier(this._service) : super(const FeedState()) {
-    refresh();
+    _initWithCache();
+  }
+
+  /// 先用本地缓存秒开首屏，再后台并行拉取最新动态与关注分组
+  Future<void> _initWithCache() async {
+    final cached = await FeedCache.load();
+    if (!mounted) return;
+    if (cached.items.isNotEmpty || cached.groups.isNotEmpty) {
+      state = state.copyWith(
+        items: cached.items,
+        groups: cached.groups,
+      );
+    }
+    await refresh();
   }
 
   Future<void> refresh() async {
     if (!mounted) return;
     state = state.copyWith(isLoading: true, clearError: true);
+
+    // 关注分组独立后台加载，不再阻塞主动态流首屏渲染
+    if (state.groups.isEmpty) {
+      unawaited(_loadGroupsInBackground());
+    }
+
     try {
-      final results = await Future.wait([
-        _service.getVideoFeed(offset: ''),
-        state.groups.isEmpty
-            ? _service.getFollowGroups()
-            : Future.value(state.groups),
-      ]);
+      final page = await _service.getVideoFeed(offset: '');
       if (!mounted) return;
-      final page = results[0] as FeedPageResult;
-      final groups = results[1] as List<FollowGroup>;
       state = state.copyWith(
         isLoading: false,
         items: page.items,
         offset: page.offset,
         hasMore: page.hasMore,
-        groups: groups,
       );
+      unawaited(FeedCache.saveItems(page.items));
       await _ensureEnoughFilteredItems();
     } catch (e) {
       if (!mounted) return;
       state = state.copyWith(isLoading: false, error: e.toString());
     }
+  }
+
+  Future<void> _loadGroupsInBackground() async {
+    final groups = await _service.getFollowGroups();
+    if (!mounted || groups.isEmpty) return;
+    state = state.copyWith(groups: groups);
+    unawaited(FeedCache.saveGroups(groups));
   }
 
   Future<void> selectGroup(int? tagId) async {
@@ -179,16 +200,15 @@ class FeedNotifier extends StateNotifier<FeedState> {
       999999999,
     );
 
-    _replaceItem(key, (curr) => curr.copyWith(
-      isLiked: targetLiked,
-      likeCountNum: nextCount,
-    ));
+    _replaceItem(
+      key,
+      (curr) => curr.copyWith(isLiked: targetLiked, likeCountNum: nextCount),
+    );
 
     try {
       await _service.toggleDynamicLike(item: item, like: targetLiked);
       return targetLiked;
     } catch (e) {
-      // 失败回滚原状态
       if (mounted) {
         _replaceItem(
           key,

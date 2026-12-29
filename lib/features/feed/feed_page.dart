@@ -126,6 +126,12 @@ class _FeedPageState extends ConsumerState<FeedPage> {
       ),
       body: Column(
         children: [
+          if (feedState.isLoading && feedState.items.isNotEmpty)
+            const LinearProgressIndicator(
+              minHeight: 2,
+              color: Color(0xFFFB7299),
+              backgroundColor: Colors.transparent,
+            ),
           if (feedState.groups.isNotEmpty) _buildGroupBar(feedState),
           Expanded(
             child: RefreshIndicator(

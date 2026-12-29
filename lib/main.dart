@@ -1,17 +1,15 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:media_kit/media_kit.dart';
 import 'core/desktop_window.dart';
 import 'core/router.dart';
 import 'shared/app_theme.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  MediaKit.ensureInitialized();
 
-  // 恢复上次 Windows 窗口位置与大小
-  await DesktopWindow.restoreSavedBounds();
+  // 非阻塞恢复上次 Windows 窗口位置与大小，MediaKit 延迟至进入播放页按需加载
+  unawaited(DesktopWindow.restoreSavedBounds());
 
   runApp(const ProviderScope(child: SimpleBiApp()));
 }

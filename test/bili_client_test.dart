@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:SimpleBili/core/bili_client.dart';
+import 'package:SimpleBili/core/http_adapter_config.dart';
 import 'package:SimpleBili/core/watch_progress_store.dart';
 
 void main() {
@@ -23,6 +24,15 @@ void main() {
       final path = BiliClient.generateCorrespondPath(1700000000000);
       expect(path.length, 256);
       expect(RegExp(r'^[0-9a-f]{256}$').hasMatch(path), isTrue);
+    });
+
+    test('isBiliDirectHost matches Bilibili API/CDN hosts only', () {
+      expect(isBiliDirectHost('api.bilibili.com'), isTrue);
+      expect(isBiliDirectHost('passport.bilibili.com'), isTrue);
+      expect(isBiliDirectHost('i0.hdslb.com'), isTrue);
+      expect(isBiliDirectHost('upos-sz-mirrorcos.bilivideo.com'), isTrue);
+      expect(isBiliDirectHost('google.com'), isFalse);
+      expect(isBiliDirectHost('notbilibili.com'), isFalse);
     });
   });
 

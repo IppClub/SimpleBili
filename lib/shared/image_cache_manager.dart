@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../core/formatters.dart';
+import '../core/http_adapter_config.dart';
 
 /// 二级（内存 LRU + 磁盘持久化）网络图片缓存管理器
 class ImageCacheManager {
@@ -28,18 +29,24 @@ class ImageCacheManager {
   Directory? _diskDir;
   bool _diskCleanupScheduled = false;
 
-  static final Dio _dio = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 10),
-      receiveTimeout: const Duration(seconds: 15),
-      headers: {
-        'Referer': 'https://www.bilibili.com',
-        'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
-      },
-      responseType: ResponseType.bytes,
-    ),
-  );
+  static final Dio _dio = _createImageDio();
+
+  static Dio _createImageDio() {
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 15),
+        headers: {
+          'Referer': 'https://www.bilibili.com',
+          'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+        },
+        responseType: ResponseType.bytes,
+      ),
+    );
+    configureBiliDioAdapter(dio);
+    return dio;
+  }
 
   Future<Directory?> _getDiskDir() async {
     if (kIsWeb) return null;

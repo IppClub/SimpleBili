@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -6,6 +7,7 @@ import 'package:encrypt/encrypt.dart' show RSAKeyParser;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pointycastle/export.dart';
+import 'http_adapter_config.dart';
 import 'models.dart';
 import 'secure_storage.dart';
 import 'wbi_sign.dart';
@@ -56,6 +58,7 @@ JNrRuoEUXpabUzGB8QIDAQAB
         },
       ),
     );
+    configureBiliDioAdapter(_dio);
 
     _dio.interceptors.add(
       InterceptorsWrapper(
@@ -100,6 +103,28 @@ JNrRuoEUXpabUzGB8QIDAQAB
 
           return handler.next(response);
         },
+        onError: (error, handler) async {
+          final opts = error.requestOptions;
+          final retryCount = (opts.extra['_net_retry'] as int?) ?? 0;
+          final isIdempotentGet = opts.method.toUpperCase() == 'GET';
+          final isTransient =
+              error.error is HandshakeException ||
+              error.error is SocketException ||
+              error.type == DioExceptionType.connectionError ||
+              error.type == DioExceptionType.connectionTimeout;
+
+          if (isIdempotentGet && isTransient && retryCount < 2) {
+            opts.extra['_net_retry'] = retryCount + 1;
+            await Future<void>.delayed(
+              Duration(milliseconds: 250 * (retryCount + 1)),
+            );
+            try {
+              final retryRes = await _dio.fetch(opts);
+              return handler.resolve(retryRes);
+            } catch (_) {}
+          }
+          return handler.next(error);
+        },
       ),
     );
   }
@@ -117,8 +142,12 @@ JNrRuoEUXpabUzGB8QIDAQAB
 
   Future<void> _doInit() async {
     try {
-      _cookie = await _storage.read(_cookieStorageKey) ?? '';
-      _refreshToken = await _storage.read(_refreshTokenStorageKey);
+      final results = await Future.wait([
+        _storage.read(_cookieStorageKey),
+        _storage.read(_refreshTokenStorageKey),
+      ]);
+      _cookie = results[0] ?? '';
+      _refreshToken = results[1];
       _isInitialized = true;
 
       if (_cookie.isNotEmpty && !_cookie.contains('buvid3')) {

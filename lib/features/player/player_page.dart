@@ -84,16 +84,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
       unawaited(_applyMpvHeaders(nativePlayer));
 
       if (_isMobile) {
+        // 移动端：安全硬解 + 适度缓冲，避免激进的 vd-lavc-fast / autosync 引起帧回跳与追帧
         nativePlayer.setProperty('demuxer-max-bytes', '32MiB');
         nativePlayer.setProperty('demuxer-max-back-bytes', '16MiB');
         nativePlayer.setProperty('cache-secs', '15');
-        nativePlayer.setProperty('hwdec', 'auto');
-        nativePlayer.setProperty('vd-lavc-dr', 'yes');
-        nativePlayer.setProperty('vd-lavc-fast', 'yes');
+        nativePlayer.setProperty('hwdec', 'auto-safe');
         nativePlayer.setProperty('video-sync', 'audio');
-        nativePlayer.setProperty('autosync', '30');
         nativePlayer.setProperty('demuxer-readahead-secs', '3');
-        nativePlayer.setProperty('hr-seek', 'yes');
       } else {
         // 桌面端：大缓冲 + 安全硬解 + 高画质缩放滤镜 + HDR 色调映射防偏色
         nativePlayer.setProperty('demuxer-max-bytes', '64MiB');
@@ -319,34 +316,39 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
 
     if (player.platform is NativePlayer) {
       final nativePlayer = player.platform as NativePlayer;
-      await nativePlayer.setProperty(
-        'audio-files',
-        _isMobile ? '' : (audioUrl ?? ''),
-      );
+      await _applyMpvHeaders(nativePlayer);
+      // 统一用 change-list 预绑定外挂音轨（安全支持含 : / ; 的 URL，Android/Windows 均从第 0 帧原生同步）
+      await nativePlayer.command(['change-list', 'audio-files', 'clr', '']);
+      if (audioUrl != null && audioUrl.isNotEmpty) {
+        await nativePlayer.command([
+          'change-list',
+          'audio-files',
+          'append',
+          audioUrl,
+        ]);
+      }
     }
 
-    if (!mounted || myGen != _openGeneration || !_isPageVisible) return;
-    await player.open(Media(videoUrl, httpHeaders: headers));
-
-    if (!mounted || myGen != _openGeneration || !_isPageVisible) return;
     final resumePosition = await resumeFuture;
     if (!mounted || myGen != _openGeneration || !_isPageVisible) return;
 
-    if (_isMobile && audioUrl != null && player.platform is NativePlayer) {
-      final nativePlayer = player.platform as NativePlayer;
-      await player.stream.duration
-          .firstWhere((d) => d > Duration.zero)
-          .timeout(const Duration(seconds: 6), onTimeout: () => Duration.zero);
-      if (!mounted || myGen != _openGeneration) return;
-      await _applyMpvHeaders(nativePlayer);
-      await nativePlayer.command(['audio-add', audioUrl, 'select']);
-      await player.seek(resumePosition ?? Duration.zero);
-    } else if (resumePosition != null) {
-      await player.stream.duration
-          .firstWhere((d) => d > Duration.zero)
-          .timeout(const Duration(seconds: 5), onTimeout: () => Duration.zero);
-      if (!mounted || myGen != _openGeneration) return;
+    // 有续播位置时先暂停态打开，seek 到目标位置后再统一开播，彻底避免播几秒后跳回或追帧
+    await player.open(
+      Media(videoUrl, httpHeaders: headers),
+      play: resumePosition == null,
+    );
+
+    if (!mounted || myGen != _openGeneration || !_isPageVisible) return;
+
+    if (resumePosition != null) {
+      if (player.state.duration <= Duration.zero) {
+        await player.stream.duration
+            .firstWhere((d) => d > Duration.zero)
+            .timeout(const Duration(seconds: 5), onTimeout: () => Duration.zero);
+      }
+      if (!mounted || myGen != _openGeneration || !_isPageVisible) return;
       await player.seek(resumePosition);
+      await player.play();
     }
 
     if (resumePosition != null && !preservePosition && mounted) {

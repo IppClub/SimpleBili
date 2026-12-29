@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pointycastle/export.dart';
 import 'http_adapter_config.dart';
 import 'models.dart';
+import 'perf_diagnostics.dart';
 import 'secure_storage.dart';
 import 'wbi_sign.dart';
 
@@ -63,6 +64,9 @@ JNrRuoEUXpabUzGB8QIDAQAB
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
+          if (options.extra['_perf_id'] == null) {
+            options.extra['_perf_id'] = PerfDiagnostics.instance.startRequest();
+          }
           if (!_isInitialized) {
             await init();
           }
@@ -101,6 +105,13 @@ JNrRuoEUXpabUzGB8QIDAQAB
             }
           }
 
+          PerfDiagnostics.instance.finishRequest(
+            response.requestOptions.extra['_perf_id'] as int?,
+            path: response.requestOptions.path,
+            statusCode: response.statusCode,
+            ok: true,
+            retries: (response.requestOptions.extra['_net_retry'] as int?) ?? 0,
+          );
           return handler.next(response);
         },
         onError: (error, handler) async {
@@ -123,6 +134,14 @@ JNrRuoEUXpabUzGB8QIDAQAB
               return handler.resolve(retryRes);
             } catch (_) {}
           }
+          PerfDiagnostics.instance.finishRequest(
+            opts.extra['_perf_id'] as int?,
+            path: opts.path,
+            statusCode: error.response?.statusCode,
+            ok: false,
+            retries: retryCount,
+            errorSummary: error.message ?? error.error?.toString(),
+          );
           return handler.next(error);
         },
       ),

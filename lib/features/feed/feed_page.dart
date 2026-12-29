@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/models.dart';
+import '../../core/perf_diagnostics.dart';
 import '../../shared/dynamic_card.dart';
 import '../auth/auth_provider.dart';
 import 'feed_provider.dart';
@@ -73,6 +74,20 @@ class _FeedPageState extends ConsumerState<FeedPage> {
       appBar: AppBar(
         title: const Text('关注动态'),
         actions: [
+          ListenableBuilder(
+            listenable: PerfDiagnostics.instance,
+            builder: (context, _) {
+              final enabled = PerfDiagnostics.instance.enabled;
+              return IconButton(
+                icon: Icon(
+                  Icons.speed,
+                  color: enabled ? const Color(0xFFFB7299) : null,
+                ),
+                tooltip: enabled ? '关闭性能/网络诊断' : '开启性能/网络诊断',
+                onPressed: () => PerfDiagnostics.instance.toggle(),
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.watch_later_outlined),
             tooltip: '稍后再看',

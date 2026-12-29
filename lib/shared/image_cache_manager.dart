@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../core/formatters.dart';
 import '../core/http_adapter_config.dart';
+import '../core/perf_diagnostics.dart';
 
 /// 二级（内存 LRU + 磁盘持久化）网络图片缓存管理器
 class ImageCacheManager {
@@ -154,7 +155,10 @@ class ImageCacheManager {
 
   Future<Uint8List?> fetch(String url) async {
     final cached = get(url);
-    if (cached != null) return cached;
+    if (cached != null) {
+      PerfDiagnostics.instance.recordImageHit();
+      return cached;
+    }
 
     if (_pending.containsKey(url)) {
       return _pending[url];
@@ -179,6 +183,7 @@ class ImageCacheManager {
         if (await diskFile.exists()) {
           final bytes = await diskFile.readAsBytes();
           if (bytes.isNotEmpty) {
+            PerfDiagnostics.instance.recordImageHit();
             put(url, bytes);
             return bytes;
           }
@@ -187,6 +192,7 @@ class ImageCacheManager {
     }
 
     // 2. 发起网络下载
+    PerfDiagnostics.instance.recordImageMiss();
     try {
       final response = await _dio.get<List<int>>(url);
       if (response.data != null && response.data!.isNotEmpty) {

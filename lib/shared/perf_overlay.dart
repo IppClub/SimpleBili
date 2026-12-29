@@ -1,0 +1,351 @@
+import 'package:flutter/material.dart';
+import '../core/perf_diagnostics.dart';
+
+/// 全局可开关的性能/网络诊断悬浮胶囊（关闭时零渲染开销）
+class PerfOverlayHost extends StatelessWidget {
+  final Widget child;
+
+  const PerfOverlayHost({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: PerfDiagnostics.instance,
+      builder: (context, _) {
+        final diag = PerfDiagnostics.instance;
+        if (!diag.enabled) return child;
+
+        return Stack(
+          children: [
+            child,
+            Positioned(
+              right: 12,
+              bottom: 14,
+              child: SafeArea(
+                child: _PerfHudPill(diag: diag),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _PerfHudPill extends StatelessWidget {
+  final PerfDiagnostics diag;
+
+  const _PerfHudPill({required this.diag});
+
+  Color _uiHealthColor() {
+    if (diag.peakFrameMs >= 60 || diag.fps < 35) return Colors.redAccent;
+    if (diag.peakFrameMs >= 33 || diag.fps < 50) return Colors.amberAccent;
+    return const Color(0xFF4ADE80);
+  }
+
+  Color _netHealthColor() {
+    if (diag.inFlightCount > 0) {
+      final waitMs = diag.longestInFlightMs;
+      if (waitMs >= 2000) return Colors.redAccent;
+      if (waitMs >= 800) return Colors.amberAccent;
+      return const Color(0xFF38BDF8);
+    }
+    final last = diag.latestRequest;
+    if (last == null) return Colors.white54;
+    if (!last.ok || last.durationMs >= 1500) return Colors.redAccent;
+    if (last.durationMs >= 600) return Colors.amberAccent;
+    return const Color(0xFF4ADE80);
+  }
+
+  String _netLabel() {
+    if (diag.inFlightCount > 0) {
+      final sec = (diag.longestInFlightMs / 1000.0).toStringAsFixed(1);
+      return '请求中 ${sec}s';
+    }
+    final last = diag.latestRequest;
+    if (last == null) return 'API 空闲';
+    if (!last.ok) return 'API 失败';
+    return 'API ${last.durationMs}ms';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final uiColor = _uiHealthColor();
+    final netColor = _netHealthColor();
+    final fpsInt = diag.fps.round();
+    final frameMs = diag.lastFrameMs.round();
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _showDetailSheet(context),
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: const Color(0xDD111216),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.4),
+                blurRadius: 8,
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _dot(uiColor),
+              const SizedBox(width: 5),
+              Text(
+                '$fpsInt FPS (${frameMs}ms)',
+                style: TextStyle(
+                  color: uiColor,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 7),
+                child: Text(
+                  '|',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.25),
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+              _dot(netColor),
+              const SizedBox(width: 5),
+              Text(
+                _netLabel(),
+                style: TextStyle(
+                  color: netColor,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _dot(Color color) {
+    return Container(
+      width: 6,
+      height: 6,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    );
+  }
+
+  void _showDetailSheet(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF18191F),
+      isScrollControlled: true,
+      builder: (sheetCtx) {
+        return ListenableBuilder(
+          listenable: PerfDiagnostics.instance,
+          builder: (context, _) {
+            final d = PerfDiagnostics.instance;
+            final requests = d.recentRequests;
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.speed,
+                            size: 18,
+                            color: Color(0xFFFB7299),
+                          ),
+                          const SizedBox(width: 8),
+                          const Text(
+                            '性能与网络诊断',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                          ),
+                          const Spacer(),
+                          TextButton(
+                            onPressed: d.resetStats,
+                            child: const Text('清空'),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              d.setEnabled(false);
+                              Navigator.of(sheetCtx).pop();
+                            },
+                            child: const Text(
+                              '关闭浮窗',
+                              style: TextStyle(color: Colors.white60),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      // 软件渲染摘要
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.05),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Wrap(
+                          spacing: 14,
+                          runSpacing: 6,
+                          children: [
+                            _metric('FPS', d.fps.toStringAsFixed(0)),
+                            _metric(
+                              'Build',
+                              '${d.lastBuildMs.toStringAsFixed(1)}ms',
+                            ),
+                            _metric(
+                              'Raster',
+                              '${d.lastRasterMs.toStringAsFixed(1)}ms',
+                            ),
+                            _metric(
+                              '5s峰值',
+                              '${d.peakFrameMs.toStringAsFixed(1)}ms',
+                            ),
+                            _metric('卡顿帧', '${d.jankCount}'),
+                            _metric(
+                              '图片缓存命中',
+                              '${d.imageHitRate.toStringAsFixed(0)}%',
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        '最近接口耗时 (${requests.length}) · 进行中 ${d.inFlightCount}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white70,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Flexible(
+                        child: requests.isEmpty
+                            ? const Padding(
+                                padding: EdgeInsets.all(16),
+                                child: Center(
+                                  child: Text(
+                                    '暂无请求记录',
+                                    style: TextStyle(
+                                      color: Colors.white38,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : ListView.separated(
+                                shrinkWrap: true,
+                                itemCount: requests.length,
+                                separatorBuilder: (_, _) => const Divider(
+                                  height: 1,
+                                  color: Colors.white10,
+                                ),
+                                itemBuilder: (context, index) {
+                                  final r = requests[index];
+                                  final color = !r.ok
+                                      ? Colors.redAccent
+                                      : (r.durationMs >= 1000
+                                            ? Colors.redAccent
+                                            : (r.durationMs >= 500
+                                                  ? Colors.amberAccent
+                                                  : const Color(0xFF4ADE80)));
+                                  return Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 6,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            r.path,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              color: Colors.white70,
+                                            ),
+                                          ),
+                                        ),
+                                        if (r.retries > 0)
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                              right: 6,
+                                            ),
+                                            child: Text(
+                                              '重试x${r.retries}',
+                                              style: const TextStyle(
+                                                fontSize: 10.5,
+                                                color: Colors.amberAccent,
+                                              ),
+                                            ),
+                                          ),
+                                        Text(
+                                          r.ok
+                                              ? '${r.durationMs}ms'
+                                              : '失败 ${r.durationMs}ms',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: color,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _metric(String label, String value) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '$label ',
+          style: const TextStyle(fontSize: 11.5, color: Colors.white54),
+        ),
+        Text(
+          value,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: Colors.white,
+          ),
+        ),
+      ],
+    );
+  }
+}

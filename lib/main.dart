@@ -2,14 +2,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/desktop_window.dart';
+import 'core/perf_diagnostics.dart';
 import 'core/router.dart';
 import 'shared/app_theme.dart';
+import 'shared/perf_overlay.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // 非阻塞恢复上次 Windows 窗口位置与大小，MediaKit 延迟至进入播放页按需加载
+  // 非阻塞恢复上次 Windows 窗口位置与大小及诊断开关，MediaKit 延迟至进入播放页按需加载
   unawaited(DesktopWindow.restoreSavedBounds());
+  unawaited(PerfDiagnostics.instance.init());
 
   runApp(const ProviderScope(child: SimpleBiApp()));
 }
@@ -67,6 +70,8 @@ class _SimpleBiAppState extends ConsumerState<SimpleBiApp>
       darkTheme: AppTheme.darkTheme,
       themeMode: ThemeMode.dark,
       routerConfig: router,
+      builder: (context, child) =>
+          PerfOverlayHost(child: child ?? const SizedBox.shrink()),
       debugShowCheckedModeBanner: false,
     );
   }

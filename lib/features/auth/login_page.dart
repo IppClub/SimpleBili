@@ -205,11 +205,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                     color: Color(0xFFFB7299),
                   ),
                 ),
-                const SizedBox(height: 6),
-                const Text(
-                  '无推荐流 · 无热搜 · 正向信息茧房',
-                  style: TextStyle(fontSize: 12, color: Colors.white54),
-                ),
                 const SizedBox(height: 18),
                 SegmentedButton<_UiLoginMode>(
                   segments: const [

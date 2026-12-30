@@ -48,6 +48,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
   int? _currentCid;
   String? _currentAudioLabel;
   int _openGeneration = 0;
+  Future<void>? _playerConfigFuture;
 
   double _lastSpeed = 1.0;
   DateTime? _rightKeyDownTime;
@@ -72,41 +73,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
       ),
     );
 
+    controller = VideoController(player);
+
     if (player.platform is NativePlayer) {
       final nativePlayer = player.platform as NativePlayer;
-      // B 站视频 CDN 直连（忽略环境变量代理）+ 自动重连，显著加快起播速度
-      nativePlayer.setProperty('http-proxy', '');
-      nativePlayer.setProperty(
-        'demuxer-lavf-o',
-        'reconnect=1,reconnect_streamed=1,reconnect_delay_max=3',
-      );
-      nativePlayer.setProperty('network-timeout', '15');
-      unawaited(_applyMpvHeaders(nativePlayer));
-
-      if (_isMobile) {
-        // 移动端：安全硬解 + 适度缓冲，避免激进的 vd-lavc-fast / autosync 引起帧回跳与追帧
-        nativePlayer.setProperty('demuxer-max-bytes', '32MiB');
-        nativePlayer.setProperty('demuxer-max-back-bytes', '16MiB');
-        nativePlayer.setProperty('cache-secs', '15');
-        nativePlayer.setProperty('hwdec', 'auto-safe');
-        nativePlayer.setProperty('video-sync', 'audio');
-        nativePlayer.setProperty('demuxer-readahead-secs', '3');
-      } else {
-        // 桌面端：大缓冲 + 安全硬解 + 高画质缩放滤镜 + HDR 色调映射防偏色
-        nativePlayer.setProperty('demuxer-max-bytes', '64MiB');
-        nativePlayer.setProperty('demuxer-max-back-bytes', '32MiB');
-        nativePlayer.setProperty('cache-secs', '30');
-        nativePlayer.setProperty('demuxer-readahead-secs', '5');
-        nativePlayer.setProperty('hwdec', 'auto-safe');
-        nativePlayer.setProperty('scale', 'spline36');
-        nativePlayer.setProperty('cscale', 'spline36');
-        nativePlayer.setProperty('dscale', 'mitchell');
-        nativePlayer.setProperty('correct-downscaling', 'yes');
-        nativePlayer.setProperty('tone-mapping', 'bt.2446a');
-      }
+      _playerConfigFuture = _configureNativePlayer(nativePlayer);
     }
-
-    controller = VideoController(player);
 
     _logSub = player.stream.log.listen((log) {
       debugPrint('[mpv ${log.level}] ${log.prefix}: ${log.text}');
@@ -315,6 +287,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
     debugPrint('[SimpleBili] audioUrl: ${Formatters.safePreview(audioUrl)}');
 
     if (player.platform is NativePlayer) {
+      await _playerConfigFuture;
+      if (!mounted || myGen != _openGeneration || !_isPageVisible) return;
       final nativePlayer = player.platform as NativePlayer;
       await _applyMpvHeaders(nativePlayer);
       // 统一用 change-list 预绑定外挂音轨（安全支持含 : / ; 的 URL，Android/Windows 均从第 0 帧原生同步）
@@ -357,6 +331,41 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
 
     if (playerState.speed != player.state.rate) {
       await player.setRate(playerState.speed);
+    }
+  }
+
+  Future<void> _configureNativePlayer(NativePlayer nativePlayer) async {
+    // B 站视频 CDN 直连（忽略环境变量代理）+ 流层自动重连
+    await nativePlayer.setProperty('http-proxy', '');
+    await nativePlayer.setProperty(
+      'stream-lavf-o',
+      'reconnect=1,reconnect_streamed=1,reconnect_delay_max=3',
+    );
+    await nativePlayer.setProperty('network-timeout', '15');
+    await _applyMpvHeaders(nativePlayer);
+
+    if (_isMobile) {
+      // 移动端：关闭 demuxer-seekable-cache，防止 Android Surface 挂载时 vo=gpu 触发的
+      // refresh seek 与 widListener 的 in-cache seek 竞态把已缓存区间与字节 0 拼接，导致播到第 10s 回跳首帧
+      await nativePlayer.setProperty('demuxer-seekable-cache', 'no');
+      await nativePlayer.setProperty('demuxer-max-bytes', '32MiB');
+      await nativePlayer.setProperty('demuxer-max-back-bytes', '8MiB');
+      await nativePlayer.setProperty('cache-secs', '15');
+      await nativePlayer.setProperty('hwdec', 'auto-safe');
+      await nativePlayer.setProperty('video-sync', 'audio');
+      await nativePlayer.setProperty('demuxer-readahead-secs', '3');
+    } else {
+      // 桌面端：大缓冲 + 安全硬解 + 高画质缩放滤镜 + HDR 色调映射防偏色
+      await nativePlayer.setProperty('demuxer-max-bytes', '64MiB');
+      await nativePlayer.setProperty('demuxer-max-back-bytes', '32MiB');
+      await nativePlayer.setProperty('cache-secs', '30');
+      await nativePlayer.setProperty('demuxer-readahead-secs', '5');
+      await nativePlayer.setProperty('hwdec', 'auto-safe');
+      await nativePlayer.setProperty('scale', 'spline36');
+      await nativePlayer.setProperty('cscale', 'spline36');
+      await nativePlayer.setProperty('dscale', 'mitchell');
+      await nativePlayer.setProperty('correct-downscaling', 'yes');
+      await nativePlayer.setProperty('tone-mapping', 'bt.2446a');
     }
   }
 
@@ -808,7 +817,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
         );
       }
 
-      if (next.speed != player.state.rate) {
+      if (previous != null &&
+          next.speed != previous.speed &&
+          next.speed != player.state.rate) {
         player.setRate(next.speed);
       }
     });
@@ -902,9 +913,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage> with RouteAware {
                                 if (_isFullscreen) _onFullscreenInteraction();
                                 _lastSpeed = playerState.speed;
                                 _updateSpeed(3.0);
-                                if (!_isFullscreen) {
-                                  _toast('3.0x 倍速播放中...');
-                                }
                               },
                               onLongPressEnd: (_) {
                                 _updateSpeed(_lastSpeed);
